@@ -14,6 +14,7 @@ Can also take an existing strategy or bot and give it a 0-100 Algo Level score.
 - Comparison demos
 
 Evolutionary / LLM agents still planned.
+---
 
 ### Algo Level Score (0–100)
 

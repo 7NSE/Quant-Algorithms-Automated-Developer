@@ -87,7 +87,6 @@ print(bt.summary())
 score = strat.score(data)
 print(f"Level score: {score.total:.1f} → {score.level}")
 ```
-
 ### Roadmap
 
 - [x] Metrics + backtester + scoring

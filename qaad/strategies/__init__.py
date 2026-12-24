@@ -12,6 +12,15 @@ from .advanced import (
     ResidualMeanReversion,
 )
 from .adaptive_ensemble import AdaptiveRegimeEnsemble
+from .crazy_edge import (
+    VolatilityRiskPremium,
+    AdaptiveKalmanTrend,
+    OrderFlowImbalance,
+    CrashProtectionOverlay,
+    FundingCarry,
+    MetaLabelledTrend,
+    ResidualMomentumHybrid,
+)
 
 __all__ = [
     "Strategy",
@@ -24,4 +33,12 @@ __all__ = [
     "BreakoutWithFilter",
     "ResidualMeanReversion",
     "AdaptiveRegimeEnsemble",
+    # high-conviction edges
+    "VolatilityRiskPremium",
+    "AdaptiveKalmanTrend",
+    "OrderFlowImbalance",
+    "CrashProtectionOverlay",
+    "FundingCarry",
+    "MetaLabelledTrend",
+    "ResidualMomentumHybrid",
 ]

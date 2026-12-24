@@ -3,7 +3,15 @@ from .backtester import run_backtest, BacktestResult
 from .scoring import AlgoLevelScorer, ScoreBreakdown, compare_algos
 from .walkforward import walk_forward, WalkForwardResult
 from .regime import trend_regime, volatility_regime, risk_on_off, combine_regimes
-from .position_sizing import vol_target_weights, risk_parity_weights, apply_exposure_cap
+from .position_sizing import (
+    vol_target_weights,
+    asymmetric_vol_target,
+    risk_parity_weights,
+    apply_exposure_cap,
+    fractional_kelly,
+    drawdown_scaler,
+    kelly_fraction,
+)
 from .montecarlo import monte_carlo, MonteCarloResult
 
 __all__ = [
@@ -24,8 +32,12 @@ __all__ = [
     "risk_on_off",
     "combine_regimes",
     "vol_target_weights",
+    "asymmetric_vol_target",
     "risk_parity_weights",
     "apply_exposure_cap",
+    "fractional_kelly",
+    "drawdown_scaler",
+    "kelly_fraction",
     "monte_carlo",
     "MonteCarloResult",
 ]

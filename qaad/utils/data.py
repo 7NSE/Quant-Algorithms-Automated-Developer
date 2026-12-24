@@ -81,7 +81,7 @@ def make_regime_switching_ohlcv(
     n: int = 2000,
     start_price: float = 100.0,
     seed: Optional[int] = 42,
-    regime_persistence: float = 0.97,
+    regime_persistence: float = 0.985,
 ) -> pd.DataFrame:
     """
     Three-state Markov regime model:
@@ -97,15 +97,16 @@ def make_regime_switching_ohlcv(
     p = regime_persistence
     q = (1 - p) / 2
     trans = np.array([
-        [p, q, q],
-        [q, p, q],
-        [q, q, p],
+        [p, q * 0.7, q * 1.3],
+        [q * 1.2, p, q * 0.8],
+        [q * 1.1, q * 0.9, p],
     ])
+    trans = trans / trans.sum(axis=1, keepdims=True)
 
     params = {
-        0: (0.00045, 0.011),
-        1: (-0.00055, 0.022),
-        2: (0.00005, 0.007),
+        0: (0.00110, 0.0095),  # strong bull drift
+        1: (-0.00080, 0.018),  # clearer bear
+        2: (0.00003, 0.0055),  # tight chop
     }
 
     regimes = np.zeros(n, dtype=int)
@@ -118,10 +119,12 @@ def make_regime_switching_ohlcv(
         mu, sigma = params[regimes[t]]
         returns[t] = rng.normal(mu, sigma)
 
+    # mild GARCH-style clustering without explosion
     vol = np.full(n, 0.012)
     for t in range(1, n):
-        vol[t] = 0.85 * vol[t - 1] + 0.15 * abs(returns[t - 1])
-        returns[t] *= (vol[t] / 0.012)
+        vol[t] = 0.92 * vol[t - 1] + 0.08 * abs(returns[t - 1])
+        scale = np.clip(vol[t] / 0.012, 0.6, 2.2)
+        returns[t] *= scale
 
     close = start_price * np.cumprod(1.0 + returns)
 

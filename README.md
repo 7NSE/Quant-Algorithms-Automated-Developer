@@ -1,8 +1,8 @@
 # Quant Algorithms Automated Developer (QAAD)
 
-Agentic research framework that **builds, backtests, scores, ranks and evolves** quantitative trading strategies.
+Agentic research framework that **builds, backtests, stress-tests, scores, ranks, and evolves** quantitative trading strategies.
 
-It can also take any existing strategy / bot and assign it a **0–100 Algo Level** score across five dimensions.
+It can also evaluate any strategy / bot and assign it a **0–100 Algo Level** score across five weighted dimensions.
 
 ---
 
@@ -10,21 +10,25 @@ It can also take any existing strategy / bot and assign it a **0–100 Algo Leve
 
 | Module | Status | Notes |
 |--------|--------|-------|
-| Metrics engine | ✅ | Sharpe, Sortino, CAGR, MaxDD, Calmar, Profit Factor, Ulcer Index, Win Rate |
-| Vectorized backtester | ✅ | Next-bar execution, fees + slippage, trade log |
-| Algo Level Scorer | ✅ | 0–100 across Performance / Robustness / Risk / Sophistication / Implementation |
+| Metrics engine | ✅ | Sharpe, Sortino, CAGR, MaxDD, Calmar, Profit Factor, Ulcer Index, CVaR 95%, Win Rate, Expectancy, Trades |
+| Vectorized backtester | ✅ | Validated next-bar execution, turnover-based fees + slippage, trade log |
+| Algo Level Scorer | ✅ | Smooth continuous 0–100 scoring across Performance / Robustness / Risk / Sophistication / Implementation with MC left-tail, look-ahead cap, and flat-cash guard |
+| Feature store & labels | ✅ | Multi-estimator vol (close, Parkinson, Garman-Klass, EWMA), Kaufman ER, residual momentum, FFD, triple-barrier labels |
 | Strategy base + examples | ✅ | SMA, RSI, Bollinger, Volatility Breakout |
-| Advanced strategies | ✅ | Regime filters, vol targeting, multi-factor momentum, residual MR, filtered breakout (vectorized) |
-| **Adaptive Regime Ensemble** | ✅ | Soft-weights the four advanced sleeves by trend / vol / risk regime + cash gate |
-| Walk-forward analysis | ✅ | Rolling IS/OOS folds, OOS/IS ratio |
-| **Monte-Carlo robustness** | ✅ | Block-bootstrap paths → 5th-pct Sharpe / MaxDD / Calmar |
+| Advanced strategies | ✅ | Direction-aware regime scaling, EWMA vol targeting, smoothing, rebalance deadband (`TrendFollowingVolTarget`, `MultiFactorMomentum`, `BreakoutWithFilter`, `ResidualMeanReversion`) |
+| **Adaptive Regime Ensemble** | ✅ | Soft-weights core (and optional `use_crazy=True`) sleeves with causal adaptive tilting, RMS conviction normalization, panic gate, and post-gate `CrashProtectionOverlay` |
+| **Extended edge sleeves** | ✅ | `VolatilityRiskPremium`, `AdaptiveKalmanTrend`, `OrderFlowImbalance`, `CrashProtectionOverlay`, `FundingCarry`, `MetaLabelledTrend`, `ResidualMomentumHybrid` |
+| **Cross-sectional & portfolio** | ✅ | `CrossSectionalMomentum`, `CrossSectionalComposite`, `EnsembleWithCrossSection`, purged `MetaLabelStrategy` |
+| **MultiAssetAlphaPortfolio** | ✅ | 4-sleeve systematic portfolio (TSMOM, smooth channel, CS momentum, calm-carry) with diagonal-shrunk covariance ex-ante vol targeting, causal sleeve tilting, deadband, and drawdown throttle |
+| **Reality simulation suite** | ✅ | 12-asset / 5-class macro-regime market generator + dynamic spreads, square-root impact, short borrow, cash yield, margin financing, `T+1`/`T+2` latency, crisis & zero-drift GBM controls |
+| Walk-forward analysis | ✅ | Rolling IS/OOS folds with causal history warmup, guarded OOS/IS ratio, fold Sharpe std, positive fold fraction |
+| **Monte-Carlo robustness** | ✅ | Circular block-bootstrap paths → 5th-pct Sharpe, CVaR 5% Sharpe, `P(Sharpe > 0)`, 95th-pct MaxDD, Calmar |
+| **Parameter sensitivity** | ✅ | Perturbation-based neighborhood stability analyzer (`qaad.core.robustness`) |
 | **Evolutionary optimizer** | ✅ | Real GA with WF + MC fitness (`python -m qaad.evolve`) |
-| Comparison scripts | ✅ | Basic, advanced, ensemble, full robust ranking |
-| Regime-switching data | ✅ | Bull / bear / chop Markov + GARCH + jumps |
 | **NL → strategy agent** | ✅ | Template-based code gen (SMA, RSI, breakout, trend+vol) |
 | **Multi-agent evolutionary loop** | ✅ | Hypothesis → Coder → Evaluator → Mutator |
-| **Paper-trading adapter** | ✅ | yfinance feed + position sizing + cost model + equity log |
-| **CCXT broker adapter** | ✅ | Sandbox / live via any CCXT exchange + LiveTrader |
+| **Paper-trading & CCXT adapters** | ✅ | yfinance paper ledger + CCXT sandbox/live broker adapter + `LiveTrader` |
+| Test suite | ✅ | 27 `pytest` tests including accounting hardening, robustness checks, and strict prefix-invariance causality tests |
 
 ---
 
@@ -33,12 +37,25 @@ It can also take any existing strategy / bot and assign it a **0–100 Algo Leve
 | Dimension | Weight | Looks at |
 |-----------|--------|----------|
 | Performance | 25% | Sharpe, Sortino, CAGR, Profit Factor |
-| Robustness | 25% | Walk-forward stability, parameter sensitivity, MC left-tail |
-| Risk Control | 20% | Max Drawdown, Ulcer Index |
+| Robustness | 25% | Walk-forward stability (ratio & fold consistency), parameter sensitivity, MC left-tail |
+| Risk Control | 20% | Max Drawdown, Ulcer Index, Calmar |
 | Sophistication | 15% | Regime filters, adaptive sizing, multi-timeframe, feature depth |
-| Implementation | 15% | Transaction costs, no look-ahead, clean code, position sizing |
+| Implementation | 15% | Transaction costs, no look-ahead, realistic slippage, clean code, position sizing |
 
 **Labels:** 89+ Elite · 75–88 Advanced · 60–74 Intermediate · 40–59 Basic · <40 Weak / Overfit
+
+---
+
+### Verified Reality Simulation Benchmark
+
+8-seed mean across 12 synthetic assets in 5 asset classes (`normal` macro-regime scenario, `2520` daily bars, full commissions, volatility-scaled spreads, square-root market impact, short borrow fees, cash yield, and margin financing):
+
+| Strategy | Sharpe | Sortino | CAGR | PF | MaxDD | OOS Sh | WF Ratio | Pos Folds | MC p5 | Turnover | Score |
+|----------|-------:|--------:|-----:|---:|------:|-------:|---------:|----------:|------:|---------:|------:|
+| `MultiAssetAlphaPortfolio` | **+0.69** | **+1.01** | +3.1% | **1.13** | **9.7%** | **+0.58** | **0.96** | **66%** | **+0.19** | **8.5x** | **74.8** |
+| `AdaptiveRegimeEnsemble(use_crazy=True)` | +0.61 | +0.93 | +3.3% | **1.14** | 11.3% | +0.34 | 0.64 | 53% | +0.07 | 9.4x | 68.5 |
+| `BuyHold_EQ` | +0.39 | +0.57 | +6.3% | 1.07 | 46.1% | +0.43 | 0.78 | 60% | -0.12 | 0.1x | 35.2 |
+| `SMA_EQ` | -0.01 | -0.01 | -2.6% | 1.00 | 61.2% | +0.10 | 0.55 | 51% | -0.54 | 15.0x | 32.9 |
 
 ---
 
@@ -50,13 +67,19 @@ cd Quant-Algorithms-Automated-Developer
 
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .
+pip install -e ".[dev]"
 
-# Rankings
+# Run tests
+pytest -v
+
+# Rankings & benchmarks
 python examples/run_comparison.py
 python examples/run_advanced_comparison.py
 python examples/run_adaptive_ensemble.py
 python examples/run_robust_comparison.py
+python examples/run_cross_section.py
+python examples/run_crazy_edges.py
+python examples/run_reality_simulation.py
 
 # Parameter evolution
 python -m qaad.evolve --strategy ensemble --generations 8 --population 12
@@ -72,10 +95,12 @@ python -m qaad.score --example
 
 ### Project layout
 
-```
+```text
 qaad/
-├── core/           metrics, backtester, scoring, walkforward, montecarlo, regime, sizing
-├── strategies/     base, examples, advanced, adaptive_ensemble
+├── core/           metrics, backtester, scoring, robustness, walkforward,
+│                   montecarlo, reality_sim, features, labels, regime, position_sizing
+├── strategies/     base, examples, advanced, adaptive_ensemble, crazy_edge,
+│                   cross_section, portfolio, meta_label, institutional
 ├── agents/         nl_strategy, multi_agent
 ├── live/           paper, broker_base (CCXT + LiveTrader)
 ├── utils/          data generators + yfinance
@@ -85,17 +110,31 @@ examples/
 ├── run_comparison.py
 ├── run_advanced_comparison.py
 ├── run_adaptive_ensemble.py
-└── run_robust_comparison.py
+├── run_robust_comparison.py
+├── run_cross_section.py
+├── run_crazy_edges.py
+└── run_reality_simulation.py
+tests/
+├── test_quant_engine_hardening.py
+└── test_engine_and_strategies.py
 ```
 
 ---
 
-### Using the new agents & live layer
+### Using the portfolio, agents & live layer
 
 ```python
+from qaad.core.reality_sim import make_realistic_multi_asset_market, run_realistic_backtest
+from qaad.strategies import AdaptiveRegimeEnsemble, MultiAssetAlphaPortfolio
 from qaad.agents import generate_from_idea, instantiate_from_idea, run_multi_agent_loop
 from qaad.live import PaperTrader, CcxtBroker, LiveTrader
-from qaad.strategies import AdaptiveRegimeEnsemble
+
+# Realistic multi-asset simulation
+panels = make_realistic_multi_asset_market(n_bars=2520, seed=42, scenario="normal")
+portfolio = MultiAssetAlphaPortfolio(panels=panels, target_vol=0.12)
+weights = portfolio.generate_portfolio_weights(panels)
+bt = run_realistic_backtest(panels, weights, delay_bars=1, cost_multiplier=1.0)
+print(bt.summary())
 
 # NL idea → strategy
 gen = generate_from_idea("RSI mean reversion period 10 lower 25 upper 75")
@@ -107,7 +146,7 @@ winners = run_multi_agent_loop(generations=5, population=8)
 print(winners[0].idea, winners[0].fitness)
 
 # Paper trading (yfinance)
-trader = PaperTrader(strategy=AdaptiveRegimeEnsemble(), symbol="SPY")
+trader = PaperTrader(strategy=AdaptiveRegimeEnsemble(use_crazy=True), symbol="SPY")
 trader.run_once()
 print(trader.summary())
 
@@ -121,17 +160,16 @@ print(trader.summary())
 
 ### Roadmap
 
-- [x] Metrics + backtester + scoring
-- [x] Strategy base + examples
-- [x] Walk-forward module
-- [x] Comparison scripts
-- [x] Monte-Carlo robustness
-- [x] Adaptive Regime Ensemble
+- [x] Validated metrics + next-bar backtester + continuous scorer
+- [x] Strategy base, basic, advanced, and extended edge sleeves
+- [x] Walk-forward warmup + Monte-Carlo left-tail + perturbation sensitivity
+- [x] Adaptive Regime Ensemble + post-gate crash overlay
+- [x] Cross-sectional rank + purged meta-labeling strategies
+- [x] MultiAssetAlphaPortfolio + realistic multi-asset friction/stress simulator
 - [x] Evolutionary parameter optimizer (GA)
-- [x] NL → strategy agent
-- [x] Multi-agent evolutionary loop
-- [x] Paper-trading adapter
-- [x] CCXT broker adapter + LiveTrader
+- [x] NL → strategy agent + multi-agent evolutionary loop
+- [x] Paper-trading adapter + CCXT broker adapter + LiveTrader
+- [x] Unit, regression, and strict causality test suite
 - [ ] Full LLM-backed NL agent (open-ended codegen)
 - [ ] IBKR adapter
 - [ ] Scheduled live loop + risk limits dashboard

@@ -17,6 +17,14 @@ from qaad.core.scoring import AlgoLevelScorer, ScoreBreakdown
 class Strategy(ABC):
     name: str = "unnamed"
 
+    # Subclasses can set these class attrs to help the scorer
+    _soph_features: int = 2
+    _has_regime: bool = False
+    _has_adaptive_sizing: bool = False
+    _has_stops: bool = False
+    _has_meta_label: bool = False
+    _multi_horizon: bool = False
+
     def __init__(self, **params):
         if "name" in params:
             self.name = params.pop("name")
@@ -45,6 +53,25 @@ class Strategy(ABC):
             periods_per_year=periods_per_year,
         )
 
+    def _default_sophistication(self) -> Dict[str, float]:
+        return {
+            "num_features": float(getattr(self, "_soph_features", 2)),
+            "has_regime_filter": 1.0 if getattr(self, "_has_regime", False) else 0.0,
+            "adaptive_sizing": 1.0 if getattr(self, "_has_adaptive_sizing", False) else 0.0,
+            "has_stops": 1.0 if getattr(self, "_has_stops", False) else 0.0,
+            "meta_label": 1.0 if getattr(self, "_has_meta_label", False) else 0.0,
+            "multi_horizon": 1.0 if getattr(self, "_multi_horizon", False) else 0.0,
+        }
+
+    def _default_implementation(self) -> Dict[str, float]:
+        return {
+            "has_transaction_costs": 1.0,
+            "no_lookahead": 1.0,
+            "realistic_slippage": 1.0,
+            "position_sizing_present": 1.0 if getattr(self, "_has_adaptive_sizing", False) else 0.5,
+            "clean_code": 1.0,
+        }
+
     def score(
         self,
         data: pd.DataFrame,
@@ -56,19 +83,8 @@ class Strategy(ABC):
         result = self.run(data, **backtest_kwargs)
         scorer = AlgoLevelScorer()
 
-        # defaults if nothing passed in
-        soph = sophistication_signals or {
-            "num_features": 2,
-            "has_regime_filter": 0.0,
-            "adaptive_sizing": 0.0,
-        }
-        impl = implementation_signals or {
-            "has_transaction_costs": 1.0,
-            "no_lookahead": 1.0,
-            "realistic_slippage": 1.0,
-            "position_sizing_present": 0.5,
-            "clean_code": 1.0,
-        }
+        soph = sophistication_signals or self._default_sophistication()
+        impl = implementation_signals or self._default_implementation()
 
         return scorer.score(
             metrics=result.metrics,

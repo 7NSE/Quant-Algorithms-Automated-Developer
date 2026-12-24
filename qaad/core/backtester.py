@@ -30,10 +30,12 @@ class BacktestResult:
             f"Calmar         {m.get('calmar', 0):>8.2f}",
             f"Profit Factor  {m.get('profit_factor', 0):>8.2f}",
             f"Win Rate       {m.get('win_rate', 0):>8.1%}",
+            f"Expectancy     {m.get('expectancy', 0):>8.4f}",
             f"Total Return   {m.get('total_return', 0):>8.1%}",
         ]
-        if not self.trades.empty:
-            lines.append(f"Trades         {len(self.trades):>8d}")
+        n_trades = int(m.get("trades", 0) or (0 if self.trades.empty else len(self.trades)))
+        if n_trades > 0:
+            lines.append(f"Trades         {n_trades:>8d}")
         return "\n".join(lines)
 
 
@@ -86,8 +88,8 @@ def run_backtest(
 
     equity = initial_capital * period_growth.cumprod()
     equity.iloc[0] = initial_capital
-    metrics = full_metrics(equity, periods=periods_per_year)
     trades = _extract_trades(position, price)
+    metrics = full_metrics(equity, periods=periods_per_year, trades=trades)
 
     return BacktestResult(
         equity=equity,

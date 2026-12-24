@@ -127,10 +127,25 @@ def ulcer_index(equity: pd.Series) -> float:
     return float(np.sqrt(np.mean(np.square(drawdown_pct))))
 
 
-def full_metrics(equity: pd.Series, periods: int = 252, risk_free: float = 0.0) -> Dict[str, float]:
+def expectancy(returns: pd.Series) -> float:
+    """Average return per active bar."""
+    r = _clean(returns)
+    active = r[r != 0]
+    if len(active) == 0:
+        return 0.0
+    return float(active.mean())
+
+
+def full_metrics(
+    equity: pd.Series,
+    periods: int = 252,
+    risk_free: float = 0.0,
+    trades: pd.DataFrame | None = None,
+) -> Dict[str, float]:
     eq = _clean(equity)
     returns = compute_returns(eq)
     total_return = float(eq.iloc[-1] / eq.iloc[0] - 1.0) if len(eq) > 1 and eq.iloc[0] > 0 else 0.0
+    n_trades = float(len(trades)) if trades is not None and not trades.empty else 0.0
 
     return {
         "sharpe": sharpe_ratio(returns, periods, risk_free),
@@ -142,8 +157,10 @@ def full_metrics(equity: pd.Series, periods: int = 252, risk_free: float = 0.0) 
         "win_rate": win_rate(returns),
         "ulcer_index": ulcer_index(eq),
         "cvar_95": cvar(returns, alpha=0.05),
+        "expectancy": expectancy(returns),
         "total_return": total_return,
         "n_periods": float(len(returns)),
+        "trades": n_trades,
     }
 
 

@@ -20,6 +20,15 @@ from .cross_section import (
 )
 from .portfolio import EnsembleWithCrossSection
 from .meta_label import MetaLabelStrategy
+from .crazy_edge import (
+    VolatilityRiskPremium,
+    AdaptiveKalmanTrend,
+    OrderFlowImbalance,
+    CrashProtectionOverlay,
+    FundingCarry,
+    MetaLabelledTrend,
+    ResidualMomentumHybrid,
+)
 
 __all__ = [
     "Strategy",
@@ -38,4 +47,11 @@ __all__ = [
     "cross_sectional_ranks",
     "EnsembleWithCrossSection",
     "MetaLabelStrategy",
+    "VolatilityRiskPremium",
+    "AdaptiveKalmanTrend",
+    "OrderFlowImbalance",
+    "CrashProtectionOverlay",
+    "FundingCarry",
+    "MetaLabelledTrend",
+    "ResidualMomentumHybrid",
 ]

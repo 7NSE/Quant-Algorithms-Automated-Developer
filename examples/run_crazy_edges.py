@@ -74,8 +74,7 @@ def main():
 
     results = []
     for label, s in strats:
-        bt = s.run(data, fee_bps=2.5, slippage_bps=1.5)
-        sc = s.score(data)
+        sc = s.score(data, fee_bps=2.5, slippage_bps=1.5)
         m = bt.metrics
         results.append((label, m, sc.total))
         table.add_row(

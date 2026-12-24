@@ -28,21 +28,31 @@ It can also evaluate any strategy / bot and assign it a **0–100 Algo Level** s
 | **NL → strategy agent** | ✅ | Template-based code gen (SMA, RSI, breakout, trend+vol) |
 | **Multi-agent evolutionary loop** | ✅ | Hypothesis → Coder → Evaluator → Mutator |
 | **Paper-trading & CCXT adapters** | ✅ | yfinance paper ledger + CCXT sandbox/live broker adapter + `LiveTrader` |
-| Test suite | ✅ | 27 `pytest` tests including accounting hardening, robustness checks, and strict prefix-invariance causality tests |
+| Test suite | ✅ | 28 `pytest` tests including accounting hardening, robustness checks, and strict prefix-invariance causality tests |
 
 ---
 
 ### Algo Level Score (0–100)
 
-| Dimension | Weight | Looks at |
-|-----------|--------|----------|
-| Performance | 25% | Sharpe, Sortino, CAGR, Profit Factor |
-| Robustness | 25% | Walk-forward stability (ratio & fold consistency), parameter sensitivity, MC left-tail |
-| Risk Control | 20% | Max Drawdown, Ulcer Index, Calmar |
-| Sophistication | 15% | Regime filters, adaptive sizing, multi-timeframe, feature depth |
-| Implementation | 15% | Transaction costs, no look-ahead, realistic slippage, clean code, position sizing |
+Continuous piecewise-linear scoring across five weighted dimensions (`qaad.core.scoring.AlgoLevelScorer`):
 
-**Labels:** 89+ Elite · 75–88 Advanced · 60–74 Intermediate · 40–59 Basic · <40 Weak / Overfit
+| Dimension | Weight | Metrics & Sub-Weights | Guards & Adjustments |
+|-----------|-------:|-----------------------|----------------------|
+| **Performance** | **25%** | Sharpe (40), Sortino (25), Profit Factor (20), CAGR (15) | Confidence shrinkage toward 50 when `n_periods < 252` (`short_sample_warning` if `< 126`) |
+| **Robustness** | **25%** | Walk-forward ratio & fold consistency (45), parameter sensitivity (25), MC left-tail — p5 Sharpe, CVaR 5%, `P(Sh > 0)`, p95 MaxDD (30) | Fold dispersion penalty (`fold_sharpe_std > 1.2`), cost/latency stress retention (`-6` to `+5`), overfit cap (`≤ 22` if IS Sharpe `> 1.2` & WF `< 0.40`) |
+| **Risk Control** | **20%** | Max Drawdown (45 / 55), Ulcer Index (20 / 25), Calmar (20), daily CVaR 95% (15 when provided) | `fat_tail_warning` if CVaR 95% `≥ 3.0%`; flat-cash equity capped at `≤ 50` |
+| **Sophistication** | **15%** | Feature depth (capped), regime filters, adaptive sizing, multi-timeframe, vol target / risk parity, ML, meta-label, stops, multi-asset | Capped per category so extra noisy features cannot dominate architecture |
+| **Implementation** | **15%** | Transaction costs, no look-ahead, realistic slippage, clean code, position sizing, optional delay & financing realism | Hard cap (`≤ 20` dim, **`≤ 38` total**) with `lookahead_bias_detected` if `no_lookahead == 0` |
+
+| Score Range | Tier | Meaning |
+|------------:|------|---------|
+| **89–100** | **Elite / Institutional-grade** | Strong risk-adjusted returns, resilient OOS / MC left-tail, tight drawdowns, clean causal execution |
+| **75–88** | **Advanced** | Solid multi-factor / regime-aware edge with good OOS survival and risk control |
+| **60–74** | **Intermediate** | Viable strategy core; usually needs better OOS consistency, lower drawdown, or diversification |
+| **40–59** | **Basic / Retail** | Simple or under-performing edge; high sensitivity to costs or regime shifts |
+| **< 40** | **Weak / Overfit or broken** | Negative edge, severe drawdown, overfitting collapse, or look-ahead bias |
+
+> `ScoreBreakdown.summary()` reports every dimension score, active warning flags, and `weakest_dimension` to pinpoint the highest-leverage fix.
 
 ---
 

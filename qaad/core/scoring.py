@@ -34,6 +34,32 @@ class ScoreBreakdown:
     level: str = "Unknown"
     details: Dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def weakest_dimension(self) -> str:
+        dims = {
+            "performance": self.performance,
+            "robustness": self.robustness,
+            "risk_control": self.risk_control,
+            "sophistication": self.sophistication,
+            "implementation": self.implementation,
+        }
+        return min(dims, key=dims.get)
+
+    def summary(self) -> str:
+        flags = self.details.get("flags", [])
+        lines = [
+            f"Algo Level Score: {self.total:.1f}/100 ({self.level})",
+            f"  Performance    {self.performance:5.1f}",
+            f"  Robustness     {self.robustness:5.1f}",
+            f"  Risk Control   {self.risk_control:5.1f}",
+            f"  Sophistication {self.sophistication:5.1f}",
+            f"  Implementation {self.implementation:5.1f}",
+            f"  Weakest dim    {self.weakest_dimension}",
+        ]
+        if flags:
+            lines.append(f"  Flags          {', '.join(flags)}")
+        return "\n".join(lines)
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "performance": round(self.performance, 2),
@@ -43,6 +69,7 @@ class ScoreBreakdown:
             "implementation": round(self.implementation, 2),
             "total": round(self.total, 2),
             "level": self.level,
+            "weakest_dimension": self.weakest_dimension,
             "details": self.details,
         }
 
@@ -50,11 +77,11 @@ class ScoreBreakdown:
 class AlgoLevelScorer:
     """
     Default weights:
-        Performance    25%  (Sharpe, Sortino, CAGR, Profit Factor)
-        Robustness     25%  (Walk-forward stability, parameter sensitivity, MC left-tail)
-        Risk Control   20%  (Max Drawdown, Ulcer Index, Calmar)
-        Sophistication 15%  (Regime filters, adaptive sizing, multi-timeframe, features)
-        Implementation 15%  (Transaction costs, no look-ahead, slippage, sizing, clean code)
+        Performance    25%  (Sharpe, Sortino, Profit Factor, CAGR + sample-size guard)
+        Robustness     25%  (Walk-forward stability & dispersion, param sensitivity, MC left-tail & CVaR, stress retention)
+        Risk Control   20%  (Max Drawdown, Ulcer Index, Calmar, optional daily CVaR 95%)
+        Sophistication 15%  (Regime filters, adaptive sizing, multi-timeframe, features, meta-label, stops, multi-asset)
+        Implementation 15%  (Transaction costs, no look-ahead, slippage, sizing, clean code, execution realism)
     """
 
     DEFAULT_WEIGHTS: Dict[str, float] = {
@@ -96,9 +123,10 @@ class AlgoLevelScorer:
         sophistication_signals = sophistication_signals or {}
         implementation_signals = implementation_signals or {}
 
-        perf = self._score_performance(metrics)
-        rob = self._score_robustness(metrics, robustness_metrics)
-        risk = self._score_risk(metrics)
+        flags = []
+        perf, perf_sub = self._score_performance_detail(metrics, flags)
+        rob, rob_sub = self._score_robustness_detail(metrics, robustness_metrics, flags)
+        risk, risk_sub = self._score_risk_detail(metrics, flags)
         soph = self._score_sophistication(sophistication_signals)
         impl = self._score_implementation(implementation_signals)
 
@@ -111,14 +139,15 @@ class AlgoLevelScorer:
         )
 
         # Look-ahead bias invalidates historical performance claims.
-        flags = []
         if "no_lookahead" in implementation_signals and float(implementation_signals["no_lookahead"]) <= 0.0:
             total = min(total, 38.0)
-            flags.append("lookahead_bias_detected")
+            if "lookahead_bias_detected" not in flags:
+                flags.append("lookahead_bias_detected")
 
         wf_ratio = self._get(robustness_metrics, "walk_forward_ratio", "oos_sharpe_ratio", default=None)
-        if wf_ratio is not None and wf_ratio < 0.35 and self._get(metrics, "sharpe", "Sharpe", default=0.0) > 1.2:
-            flags.append("overfit_warning")
+        if wf_ratio is not None and wf_ratio < 0.35 and (self._get(metrics, "sharpe", "Sharpe", default=0.0) or 0.0) > 1.2:
+            if "overfit_warning" not in flags:
+                flags.append("overfit_warning")
 
         total = float(np.clip(total, 0.0, 100.0))
 
@@ -135,6 +164,11 @@ class AlgoLevelScorer:
                 "robustness_metrics": robustness_metrics,
                 "sophistication_signals": sophistication_signals,
                 "implementation_signals": implementation_signals,
+                "sub_scores": {
+                    "performance": perf_sub,
+                    "robustness": rob_sub,
+                    "risk_control": risk_sub,
+                },
                 "flags": flags,
             },
         )
@@ -147,7 +181,11 @@ class AlgoLevelScorer:
                     return val
         return default
 
-    def _score_performance(self, m: Dict[str, float]) -> float:
+    def _score_performance_detail(
+        self,
+        m: Dict[str, float],
+        flags: list[str],
+    ) -> Tuple[float, Dict[str, float]]:
         """Continuous 0-100 score from Sharpe (40), Sortino (25), Profit Factor (20), CAGR (15)."""
         sharpe = self._get(m, "sharpe", "Sharpe", default=0.0) or 0.0
         sortino = self._get(m, "sortino", "Sortino", default=0.0) or 0.0
@@ -155,6 +193,7 @@ class AlgoLevelScorer:
         if pf is None:
             pf = 1.0
         cagr_val = self._get(m, "cagr", "CAGR", default=0.0) or 0.0
+        n_periods = self._get(m, "n_periods", default=None)
 
         s_sharpe = _interp(sharpe, [
             (-0.5, 0.0), (0.0, 8.0), (0.5, 18.0), (1.0, 27.0),
@@ -173,14 +212,39 @@ class AlgoLevelScorer:
             (0.20, 12.5), (0.30, 14.5), (0.40, 15.0),
         ])
 
-        return float(np.clip(s_sharpe + s_sortino + s_pf + s_cagr, 0.0, 100.0))
+        raw_score = s_sharpe + s_sortino + s_pf + s_cagr
+        # Shrink extreme short-sample scores toward neutral (50) to reduce lucky-streak inflation.
+        conf = 1.0
+        if n_periods is not None and 0.0 <= n_periods < 252.0:
+            conf = float(np.sqrt(max(0.0, n_periods) / 252.0))
+            raw_score = 50.0 + (raw_score - 50.0) * conf
+            if n_periods < 126.0:
+                flags.append("short_sample_warning")
 
-    def _score_robustness(self, m: Dict[str, float], rob: Dict[str, float]) -> float:
+        sub = {
+            "sharpe": round(s_sharpe, 2),
+            "sortino": round(s_sortino, 2),
+            "profit_factor": round(s_pf, 2),
+            "cagr": round(s_cagr, 2),
+            "sample_confidence": round(conf, 3),
+        }
+        return float(np.clip(raw_score, 0.0, 100.0)), sub
+
+    def _score_performance(self, m: Dict[str, float]) -> float:
+        return self._score_performance_detail(m, [])[0]
+
+    def _score_robustness_detail(
+        self,
+        m: Dict[str, float],
+        rob: Dict[str, float],
+        flags: list[str],
+    ) -> Tuple[float, Dict[str, float]]:
         """
         Continuous 0-100 score across:
-          - Walk-forward stability (45 pts)
+          - Walk-forward stability (45 pts; includes fold consistency & dispersion penalty)
           - Parameter sensitivity  (25 pts)
-          - Monte-Carlo left-tail  (30 pts; re-normalized when MC metrics are omitted)
+          - Monte-Carlo left-tail  (30 pts; p5 Sharpe, p95 MaxDD, optional prob_pos & CVaR-5%)
+        Optional stress-test retention gently adjusts when cost/latency ratios are supplied.
         """
         wf_ratio = self._get(rob, "walk_forward_ratio", "oos_sharpe_ratio", default=0.5)
         if wf_ratio is None:
@@ -190,18 +254,20 @@ class AlgoLevelScorer:
             sens = 0.5
 
         pos_fold_frac = self._get(rob, "positive_fold_frac", default=None)
+        fold_std = self._get(rob, "fold_sharpe_std", default=None)
         oos_sharpe = self._get(rob, "oos_sharpe", default=None)
         mc_p5 = self._get(rob, "mc_sharpe_p5", default=None)
+        mc_cvar5 = self._get(rob, "mc_sharpe_cvar_p5", default=None)
         mc_dd95 = self._get(rob, "mc_maxdd_p95", default=None)
         mc_prob_pos = self._get(rob, "mc_prob_positive", default=None)
+        cost_ret = self._get(rob, "cost_stress_retention", default=None)
+        delay_ret = self._get(rob, "delay_retention", default=None)
 
-        # Walk-forward ratio component (0-30).
         s_wf_ratio = _interp(wf_ratio, [
             (0.0, 0.0), (0.25, 5.0), (0.50, 12.0), (0.70, 20.0),
             (0.85, 26.0), (1.0, 29.0), (1.15, 30.0),
         ])
 
-        # Fold consistency bonus (0-15) when available, else proportional to WF ratio.
         if pos_fold_frac is not None:
             s_wf_cons = _interp(pos_fold_frac, [
                 (0.0, 0.0), (0.35, 3.0), (0.50, 7.0), (0.65, 11.0),
@@ -211,81 +277,143 @@ class AlgoLevelScorer:
             s_wf_cons = (s_wf_ratio / 30.0) * 15.0
 
         s_wf = s_wf_ratio + s_wf_cons
+        if fold_std is not None and fold_std > 1.2:
+            # Smooth penalty for erratic boom/bust fold Sharpes.
+            s_wf -= _interp(fold_std, [(1.2, 0.0), (2.0, 4.0), (3.0, 8.0)])
+            s_wf = max(0.0, s_wf)
+
         if oos_sharpe is not None and oos_sharpe <= 0.0:
             s_wf = min(s_wf, _interp(oos_sharpe, [(-1.0, 0.0), (-0.3, 6.0), (0.0, 14.0)]))
 
-        # Parameter sensitivity (0-25): lower sensitivity = broader, safer plateau.
         s_sens = _interp(sens, [
             (0.0, 25.0), (0.15, 23.0), (0.25, 20.0), (0.40, 14.0),
             (0.55, 8.0), (0.75, 2.5), (0.95, 0.0),
         ])
 
-        has_mc = mc_p5 is not None or mc_dd95 is not None
+        has_mc = mc_p5 is not None or mc_dd95 is not None or mc_cvar5 is not None
+        s_mc_sh = 0.0
+        s_mc_dd = 0.0
         if has_mc:
-            s_mc_sh = _interp(mc_p5 if mc_p5 is not None else 0.0, [
+            s_p5 = _interp(mc_p5 if mc_p5 is not None else 0.0, [
                 (-1.0, 0.0), (-0.4, 3.0), (0.0, 7.5), (0.4, 12.5),
                 (0.8, 16.5), (1.2, 19.0), (1.6, 20.0),
             ])
+            s_mc_sh = s_p5
+            if mc_cvar5 is not None:
+                s_cv = _interp(mc_cvar5, [
+                    (-1.4, 0.0), (-0.6, 3.0), (-0.1, 7.5), (0.3, 12.5),
+                    (0.7, 16.5), (1.1, 19.0), (1.5, 20.0),
+                ])
+                s_mc_sh = 0.70 * s_mc_sh + 0.30 * s_cv
+            if mc_prob_pos is not None:
+                s_prob = _interp(mc_prob_pos, [(0.0, 0.0), (0.5, 8.0), (0.8, 15.0), (0.95, 20.0)])
+                s_mc_sh = 0.75 * s_mc_sh + 0.25 * s_prob
+
             s_mc_dd = _interp(mc_dd95 if mc_dd95 is not None else 0.25, [
                 (0.05, 10.0), (0.10, 9.0), (0.16, 7.2), (0.24, 5.0),
                 (0.35, 2.5), (0.50, 0.0),
             ])
-            if mc_prob_pos is not None:
-                # Blend tail consistency modestly into MC Sharpe score.
-                s_prob = _interp(mc_prob_pos, [(0.0, 0.0), (0.5, 8.0), (0.8, 15.0), (0.95, 20.0)])
-                s_mc_sh = 0.75 * s_mc_sh + 0.25 * s_prob
             score = s_wf + s_sens + s_mc_sh + s_mc_dd
         else:
-            # Re-normalize the 70 WF + sensitivity points when MC data is absent.
             score = ((s_wf + s_sens) / 70.0) * 100.0
+
+        # Optional friction/latency retention adjustment (±5 pts max).
+        stress_adj = 0.0
+        for ratio in (cost_ret, delay_ret):
+            if ratio is not None:
+                stress_adj += _interp(ratio, [(0.0, -4.0), (0.5, -1.5), (0.8, 0.0), (0.95, 2.0), (1.05, 2.5)])
+        score += float(np.clip(stress_adj, -6.0, 5.0))
 
         # Penalize classic in-sample overfitting collapse.
         sharpe = self._get(m, "sharpe", "Sharpe", default=0.0) or 0.0
         if sharpe > 1.2 and wf_ratio < 0.40:
             score = min(score, 22.0)
+            if "overfit_warning" not in flags:
+                flags.append("overfit_warning")
 
-        return float(np.clip(score, 0.0, 100.0))
+        sub = {
+            "walk_forward": round(s_wf, 2),
+            "param_sensitivity": round(s_sens, 2),
+            "mc_tail_sharpe": round(s_mc_sh, 2) if has_mc else None,
+            "mc_tail_dd": round(s_mc_dd, 2) if has_mc else None,
+            "stress_adjustment": round(float(np.clip(stress_adj, -6.0, 5.0)), 2),
+        }
+        return float(np.clip(score, 0.0, 100.0)), sub
 
-    def _score_risk(self, m: Dict[str, float]) -> float:
-        """Continuous 0-100 score from Max Drawdown (55), Ulcer Index (25), Calmar (20)."""
+    def _score_robustness(self, m: Dict[str, float], rob: Dict[str, float]) -> float:
+        return self._score_robustness_detail(m, rob, [])[0]
+
+    def _score_risk_detail(
+        self,
+        m: Dict[str, float],
+        flags: list[str],
+    ) -> Tuple[float, Dict[str, float]]:
+        """
+        Continuous 0-100 score from Max Drawdown, Ulcer Index, Calmar,
+        and optional daily CVaR 95% tail loss.
+        """
         max_dd = abs(self._get(m, "max_drawdown", "Max Drawdown", default=0.25) or 0.0)
         ulcer = self._get(m, "ulcer_index", default=None)
         calmar = self._get(m, "calmar", "Calmar", default=None)
+        cvar_95 = self._get(m, "cvar_95", default=None)
         sharpe = self._get(m, "sharpe", "Sharpe", default=0.0) or 0.0
         cagr_val = self._get(m, "cagr", "CAGR", default=0.0) or 0.0
 
         if calmar is None and max_dd > 1e-6:
             calmar = cagr_val / max_dd
 
+        has_cvar = cvar_95 is not None and cvar_95 > 0.0
+        w_dd = 45.0 if has_cvar else 55.0
+        w_ulcer = 20.0 if has_cvar else 25.0
+        w_calmar = 20.0
+
         s_dd = _interp(max_dd, [
-            (0.04, 55.0), (0.08, 50.0), (0.12, 44.0), (0.18, 35.0),
-            (0.25, 25.0), (0.35, 11.0), (0.50, 0.0),
+            (0.04, w_dd), (0.08, w_dd * 0.91), (0.12, w_dd * 0.80),
+            (0.18, w_dd * 0.64), (0.25, w_dd * 0.45), (0.35, w_dd * 0.20), (0.50, 0.0),
         ])
 
         if ulcer is not None and ulcer >= 0.0:
             s_ulcer = _interp(ulcer, [
-                (1.5, 25.0), (3.5, 21.0), (6.0, 16.0), (10.0, 10.0),
-                (16.0, 4.0), (24.0, 0.0),
+                (1.5, w_ulcer), (3.5, w_ulcer * 0.84), (6.0, w_ulcer * 0.64),
+                (10.0, w_ulcer * 0.40), (16.0, w_ulcer * 0.16), (24.0, 0.0),
             ])
         else:
-            # Infer smoothly from drawdown when ulcer index isn't provided.
-            s_ulcer = (s_dd / 55.0) * 25.0
+            s_ulcer = (s_dd / w_dd) * w_ulcer
 
         if calmar is not None:
             s_calmar = _interp(calmar, [
                 (-0.5, 0.0), (0.0, 3.0), (0.6, 8.0), (1.2, 13.0),
-                (2.0, 17.5), (3.0, 20.0),
+                (2.0, 17.5), (3.0, w_calmar),
             ])
         else:
-            s_calmar = (s_dd / 55.0) * 20.0
+            s_calmar = (s_dd / w_dd) * w_calmar
 
-        score = s_dd + s_ulcer + s_calmar
+        s_cvar = 0.0
+        if has_cvar:
+            s_cvar = _interp(cvar_95, [
+                (0.006, 15.0), (0.012, 12.5), (0.018, 9.5),
+                (0.025, 6.0), (0.035, 2.5), (0.050, 0.0),
+            ])
+            if cvar_95 >= 0.030:
+                flags.append("fat_tail_warning")
+
+        score = s_dd + s_ulcer + s_calmar + s_cvar
 
         # Flat cash line is inactive, not elite risk control.
         if abs(sharpe) < 1e-9 and abs(cagr_val) < 1e-9 and max_dd < 1e-9:
             score = min(score, 50.0)
+            flags.append("inactive_flat_equity")
 
-        return float(np.clip(score, 0.0, 100.0))
+        sub = {
+            "max_drawdown": round(s_dd, 2),
+            "ulcer_index": round(s_ulcer, 2),
+            "calmar": round(s_calmar, 2),
+            "cvar_95": round(s_cvar, 2) if has_cvar else None,
+        }
+        return float(np.clip(score, 0.0, 100.0)), sub
+
+    def _score_risk(self, m: Dict[str, float]) -> float:
+        return self._score_risk_detail(m, [])[0]
 
     def _score_sophistication(self, signals: Dict[str, float]) -> float:
         if not signals:
@@ -299,6 +427,9 @@ class AlgoLevelScorer:
         score += max(0.0, float(signals.get("multi_timeframe", 0.0))) * 12.0
         score += max(0.0, float(signals.get("risk_parity_or_vol_target", 0.0))) * 12.0
         score += max(0.0, float(signals.get("ml_component", 0.0))) * 12.0
+        score += max(0.0, float(signals.get("meta_label", 0.0))) * 8.0
+        score += max(0.0, float(signals.get("has_stops", 0.0))) * 6.0
+        score += max(0.0, float(signals.get("multi_asset", 0.0))) * 8.0
 
         return float(np.clip(score, 0.0, 100.0))
 
@@ -315,6 +446,9 @@ class AlgoLevelScorer:
         score += max(0.0, float(signals.get("realistic_slippage", 0.0))) * 15.0
         score += max(0.0, float(signals.get("clean_code", 0.0))) * 12.5
         score += max(0.0, float(signals.get("position_sizing_present", 0.0))) * 12.5
+        # Optional execution-realism bonuses (clamped at 100).
+        score += max(0.0, float(signals.get("execution_delay_tested", 0.0))) * 5.0
+        score += max(0.0, float(signals.get("borrow_and_financing", 0.0))) * 5.0
 
         if has_lookahead_flag and no_lookahead <= 0.0:
             score = min(score, 20.0)

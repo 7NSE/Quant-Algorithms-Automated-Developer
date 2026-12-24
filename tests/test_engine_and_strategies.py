@@ -321,3 +321,27 @@ def test_realistic_backtest_scales_costs_and_rejects_zero_delay():
         run_realistic_backtest(panels, w, delay_bars=0)
 
 
+def test_scorer_sample_shrinkage_cvar_stress_and_summary():
+    scorer = AlgoLevelScorer()
+    long_sample = scorer.score(
+        metrics={"sharpe": 2.0, "sortino": 2.8, "profit_factor": 2.0, "cagr": 0.25, "max_drawdown": 0.08, "cvar_95": 0.008, "n_periods": 756.0},
+        robustness_metrics={"walk_forward_ratio": 0.9, "param_sensitivity": 0.15, "mc_sharpe_p5": 1.0, "mc_sharpe_cvar_p5": 0.8, "mc_maxdd_p95": 0.12, "fold_sharpe_std": 0.5, "cost_stress_retention": 0.95, "delay_retention": 0.98},
+        sophistication_signals={"num_features": 8, "has_regime_filter": 1.0, "adaptive_sizing": 1.0, "multi_asset": 1.0},
+        implementation_signals={"has_transaction_costs": 1.0, "no_lookahead": 1.0, "realistic_slippage": 1.0, "clean_code": 1.0, "position_sizing_present": 1.0, "execution_delay_tested": 1.0},
+    )
+    short_sample = scorer.score(
+        metrics={"sharpe": 2.0, "sortino": 2.8, "profit_factor": 2.0, "cagr": 0.25, "max_drawdown": 0.08, "cvar_95": 0.04, "n_periods": 60.0},
+        robustness_metrics={"walk_forward_ratio": 0.9, "param_sensitivity": 0.15, "mc_sharpe_p5": 1.0, "mc_sharpe_cvar_p5": -0.8, "mc_maxdd_p95": 0.12, "fold_sharpe_std": 2.8, "cost_stress_retention": 0.2, "delay_retention": 0.3},
+    )
+
+    assert short_sample.performance < long_sample.performance
+    assert short_sample.risk_control < long_sample.risk_control
+    assert short_sample.robustness < long_sample.robustness
+    assert "short_sample_warning" in short_sample.details["flags"]
+    assert "fat_tail_warning" in short_sample.details["flags"]
+    assert short_sample.weakest_dimension in {"performance", "robustness", "risk_control", "sophistication", "implementation"}
+    assert "Weakest dim" in short_sample.summary()
+    assert "sub_scores" in long_sample.details
+
+
+

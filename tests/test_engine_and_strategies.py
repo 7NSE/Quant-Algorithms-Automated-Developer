@@ -235,6 +235,7 @@ def test_parameter_sensitivity_returns_bounded_value():
         lambda: BreakoutWithFilter(channel=40, exit_channel=16, target_vol=0.14),
         lambda: ResidualMeanReversion(trend_window=60, z_window=30, target_vol=0.08),
         lambda: AdaptiveRegimeEnsemble(target_vol=0.12, max_leverage=1.8),
+        lambda: AdaptiveRegimeEnsemble(target_vol=0.12, max_leverage=1.8, use_crazy=True),
     ],
 )
 def test_strategies_are_strictly_causal(strategy_factory):
@@ -244,3 +245,48 @@ def test_strategies_are_strictly_causal(strategy_factory):
     sig_full = strategy_factory().generate_signals(data).iloc[:cutoff]
     sig_trunc = strategy_factory().generate_signals(data.iloc[:cutoff])
     pd.testing.assert_series_equal(sig_full, sig_trunc, rtol=1e-10, atol=1e-10)
+
+
+def test_crazy_edge_strategies_are_causal_and_finite():
+    from qaad.strategies import (
+        AdaptiveKalmanTrend,
+        CrashProtectionOverlay,
+        FundingCarry,
+        MetaLabelledTrend,
+        OrderFlowImbalance,
+        ResidualMomentumHybrid,
+        VolatilityRiskPremium,
+    )
+
+    data = _make_data(n=500, seed=42)
+    cutoff = 350
+    for cls in (
+        VolatilityRiskPremium,
+        AdaptiveKalmanTrend,
+        OrderFlowImbalance,
+        CrashProtectionOverlay,
+        FundingCarry,
+        MetaLabelledTrend,
+        ResidualMomentumHybrid,
+    ):
+        sig_full = cls().generate_signals(data).iloc[:cutoff]
+        sig_trunc = cls().generate_signals(data.iloc[:cutoff])
+        assert np.isfinite(sig_full.fillna(0.0).to_numpy()).all()
+        pd.testing.assert_series_equal(sig_full, sig_trunc, rtol=1e-9, atol=1e-9)
+
+
+def test_backtest_reports_expectancy_and_trades_count():
+    data = _make_data(n=500, seed=7)
+    bt = SMACrossover(fast=10, slow=30).run(data)
+    assert "expectancy" in bt.metrics
+    assert "trades" in bt.metrics
+    assert bt.metrics["trades"] == float(len(bt.trades))
+    assert "Expectancy" in bt.summary()
+
+
+def test_adaptive_ensemble_use_crazy_does_not_double_count_ml():
+    ens = AdaptiveRegimeEnsemble(use_crazy=True, use_online_affinities=False)
+    soph = ens._default_sophistication()
+    assert soph["meta_label"] == 1.0
+    assert soph["ml_component"] == 0.0
+

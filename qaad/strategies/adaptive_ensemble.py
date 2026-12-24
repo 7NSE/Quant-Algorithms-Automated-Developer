@@ -49,6 +49,8 @@ class AdaptiveRegimeEnsemble(Strategy):
         cash_gate: float = 0.15,
         use_online_affinities: bool = False,
         use_adaptive_weights: bool = True,
+        use_crazy: bool = False,
+        crash_weight: float = 0.20,
         adaptive_window: int = 126,
         smooth_span: int = 3,
         rebalance_deadband: float = 0.05,
@@ -67,6 +69,8 @@ class AdaptiveRegimeEnsemble(Strategy):
         self.cash_gate = cash_gate
         self.use_online_affinities = use_online_affinities
         self.use_adaptive_weights = use_adaptive_weights
+        self.use_crazy = use_crazy
+        self.crash_weight = float(np.clip(crash_weight, 0.0, 0.5))
         self.adaptive_window = adaptive_window
         self.smooth_span = smooth_span
         self.rebalance_deadband = rebalance_deadband
@@ -85,6 +89,29 @@ class AdaptiveRegimeEnsemble(Strategy):
         self.residual = ResidualMeanReversion(
             **(residual_kwargs or {"trend_window": 80, "z_window": 40, "entry_z": 1.75, "target_vol": 0.10, "rebalance_deadband": 0.0})
         )
+
+        self._extra_sleeves: Dict[str, Strategy] = {}
+        self.crash: Optional[Strategy] = None
+        if self.use_crazy:
+            from .crazy_edge import (
+                AdaptiveKalmanTrend,
+                CrashProtectionOverlay,
+                FundingCarry,
+                MetaLabelledTrend,
+                OrderFlowImbalance,
+                ResidualMomentumHybrid,
+                VolatilityRiskPremium,
+            )
+
+            self._extra_sleeves = {
+                "kalman": AdaptiveKalmanTrend(target_vol=0.12),
+                "vrp": VolatilityRiskPremium(target_vol=0.10),
+                "meta": MetaLabelledTrend(target_vol=0.11),
+                "flow": OrderFlowImbalance(target_vol=0.11),
+                "funding": FundingCarry(target_vol=0.09),
+                "hybrid": ResidualMomentumHybrid(target_vol=0.09),
+            }
+            self.crash = CrashProtectionOverlay(target_vol=0.08, max_leverage=1.0)
 
     def _sleeve_affinities(self, close, trend, vol, risk):
         er = efficiency_ratio(close, window=20)
@@ -106,12 +133,22 @@ class AdaptiveRegimeEnsemble(Strategy):
         a_resid = a_resid * np.where(vol > 0, 0.25, 1.0)
         a_resid = a_resid * np.where(trend != 0, 0.50, 1.0)
 
-        return {
+        aff = {
             "trend": pd.Series(a_trend, index=close.index, dtype=float).clip(0.0, 1.0),
             "mom": pd.Series(a_mom, index=close.index, dtype=float).clip(0.0, 1.0),
             "breakout": pd.Series(a_break, index=close.index, dtype=float).clip(0.0, 1.0),
             "residual": pd.Series(a_resid, index=close.index, dtype=float).clip(0.0, 1.0),
         }
+        if self.use_crazy:
+            low_vol = (vol < 0).astype(float)
+            high_vol = (vol > 0).astype(float)
+            aff["kalman"] = pd.Series((0.50 + 0.45 * er) * np.where(high_vol > 0, 0.75, 1.0), index=close.index, dtype=float).clip(0.15, 1.0)
+            aff["vrp"] = pd.Series(0.55 + 0.35 * low_vol - 0.30 * high_vol, index=close.index, dtype=float).clip(0.10, 1.0)
+            aff["meta"] = pd.Series((0.55 + 0.35 * er) * np.where(trend == 0, 0.65, 1.0), index=close.index, dtype=float).clip(0.15, 1.0)
+            aff["flow"] = pd.Series(0.40 + 0.30 * high_vol + 0.15 * er, index=close.index, dtype=float).clip(0.15, 1.0)
+            aff["funding"] = pd.Series(0.35 + 0.30 * high_vol, index=close.index, dtype=float).clip(0.10, 1.0)
+            aff["hybrid"] = pd.Series(0.35 + 0.35 * choppy - 0.20 * high_vol, index=close.index, dtype=float).clip(0.10, 1.0)
+        return aff
 
     def _causal_performance_tilts(
         self,
@@ -223,6 +260,8 @@ class AdaptiveRegimeEnsemble(Strategy):
             "breakout": self.breakout.generate_signals(data),
             "residual": self.residual.generate_signals(data),
         }
+        for name, sleeve in self._extra_sleeves.items():
+            sleeve_signals[name] = sleeve.generate_signals(data)
 
         if self.use_online_affinities:
             affinities = self._online_affinities(data, sleeve_signals)
@@ -245,16 +284,20 @@ class AdaptiveRegimeEnsemble(Strategy):
         _, _, _, sleeve_signals, weights = self._compute_sleeve_data(data)
 
         # Convert sleeves to unit-conviction directional views before portfolio-level vol targeting.
-        sleeve_tvols = {
-            "trend": max(getattr(self.trend, "target_vol", 0.12), 0.04),
-            "mom": max(getattr(self.mom, "target_vol", 0.12), 0.04),
-            "breakout": max(getattr(self.breakout, "target_vol", 0.12), 0.04),
-            "residual": max(getattr(self.residual, "target_vol", 0.10), 0.04),
-        }
         scale_unit = 0.12
+        sleeve_tvols = {
+            name: max(getattr(sleeve, "target_vol", 0.12), 0.04)
+            for name, sleeve in {
+                "trend": self.trend,
+                "mom": self.mom,
+                "breakout": self.breakout,
+                "residual": self.residual,
+                **self._extra_sleeves,
+            }.items()
+        }
         combined_unit = sum(
             weights[name] * (sleeve_signals[name] * (scale_unit / sleeve_tvols[name]))
-            for name in ("trend", "mom", "breakout", "residual")
+            for name in sleeve_signals
         )
         # Convert combined leveraged view back to directional conviction [-1, 1] using realized vol.
         r_vol = (close.pct_change().ewm(span=20, adjust=False, min_periods=10).std() * np.sqrt(252.0)).clip(lower=0.04)
@@ -264,6 +307,12 @@ class AdaptiveRegimeEnsemble(Strategy):
         gate = (0.55 + 0.45 * er).clip(0.0, 1.0) * panic_gate(close)
         gate = gate.where(gate >= self.cash_gate, 0.0)
         gated_dir = combined_dir * gate
+
+        # Apply CrashProtectionOverlay AFTER the regime gate so stress cannot silence it.
+        if self.crash is not None and self.crash_weight > 0.0:
+            crash_unit = self.crash.generate_signals(data) * (r_vol / max(getattr(self.crash, "target_vol", 0.08), 0.04))
+            crash_dir = crash_unit.clip(-1.5, 0.0)
+            gated_dir = gated_dir * (1.0 - self.crash_weight) + crash_dir * self.crash_weight
 
         final = vol_target_weights(
             gated_dir,
@@ -281,11 +330,20 @@ class AdaptiveRegimeEnsemble(Strategy):
 
     def diagnose(self, data: pd.DataFrame) -> pd.DataFrame:
         trend, vol, risk, _, weights = self._compute_sleeve_data(data)
-        return pd.DataFrame(
-            {
-                "trend_regime": trend, "vol_regime": vol, "risk_regime": risk,
-                "w_trend": weights["trend"], "w_mom": weights["mom"],
-                "w_breakout": weights["breakout"], "w_residual": weights["residual"],
-            },
-            index=data.index,
-        )
+        cols = {"trend_regime": trend, "vol_regime": vol, "risk_regime": risk}
+        for k, w in weights.items():
+            cols[f"w_{k}"] = w
+        return pd.DataFrame(cols, index=data.index)
+
+    def _default_sophistication(self) -> Dict[str, float]:
+        n_features = 12.0 if not self.use_crazy else 20.0
+        return {
+            "num_features": n_features,
+            "has_regime_filter": 1.0,
+            "adaptive_sizing": 1.0,
+            "multi_timeframe": 1.0,
+            "risk_parity_or_vol_target": 1.0,
+            "ml_component": 1.0 if self.use_online_affinities else 0.0,
+            "meta_label": 1.0 if self.use_crazy else 0.0,
+            "has_stops": 1.0 if self.use_crazy else 0.0,
+        }

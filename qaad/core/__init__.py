@@ -7,7 +7,15 @@ from .regime import (
     trend_regime, volatility_regime, risk_on_off, combine_regimes,
     trend_strength, volatility_score, risk_score, panic_gate, soft_exposure,
 )
-from .position_sizing import vol_target_weights, risk_parity_weights, apply_exposure_cap
+from .position_sizing import (
+    vol_target_weights,
+    asymmetric_vol_target,
+    risk_parity_weights,
+    apply_exposure_cap,
+    fractional_kelly,
+    drawdown_scaler,
+    kelly_fraction,
+)
 from .montecarlo import monte_carlo, MonteCarloResult
 from . import features
 from . import labels
@@ -39,8 +47,12 @@ __all__ = [
     "panic_gate",
     "soft_exposure",
     "vol_target_weights",
+    "asymmetric_vol_target",
     "risk_parity_weights",
     "apply_exposure_cap",
+    "fractional_kelly",
+    "drawdown_scaler",
+    "kelly_fraction",
     "monte_carlo",
     "MonteCarloResult",
     "features",

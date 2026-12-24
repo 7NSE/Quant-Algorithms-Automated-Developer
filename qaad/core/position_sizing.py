@@ -100,3 +100,60 @@ def apply_exposure_cap(weights: pd.Series, max_gross: float = 1.0) -> pd.Series:
     scale = (max_gross / gross).clip(upper=1.0)
     scale = scale.where(gross > 0, 1.0)
     return weights * scale
+
+
+def asymmetric_vol_target(
+    signal: pd.Series,
+    close: pd.Series,
+    target_vol: float = 0.12,
+    vol_window: int = 20,
+    periods: int = 252,
+    max_leverage: float = 2.0,
+    calm_boost: float = 1.35,
+    stress_cut: float = 0.55,
+    vol_floor: float = 0.04,
+) -> pd.Series:
+    """
+    Volatility targeting that expands risk budget in calm regimes and
+    contracts it aggressively when realised vol is elevated.
+    """
+    ret = close.pct_change().replace([np.inf, -np.inf], np.nan)
+    vol = realised_vol(ret, window=vol_window, periods=periods)
+    median_vol = vol.rolling(120, min_periods=40).median()
+    regime = (vol / median_vol.replace(0, np.nan)).replace([np.inf, -np.inf], np.nan).fillna(1.0)
+
+    safe_vol = vol.clip(lower=vol_floor) if vol_floor and vol_floor > 0 else vol.replace(0, np.nan)
+    scale = (target_vol / safe_vol).replace([np.inf, -np.inf], np.nan)
+    scale = scale * np.where(regime < 0.85, calm_boost, np.where(regime > 1.4, stress_cut, 1.0))
+    scale = pd.Series(scale, index=close.index).clip(upper=max_leverage).fillna(0.0)
+
+    raw = signal.reindex(close.index).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    return (raw * scale).clip(-max_leverage, max_leverage)
+
+
+def drawdown_scaler(
+    weights: pd.Series,
+    equity: pd.Series,
+    soft_dd: float = 0.08,
+    hard_dd: float = 0.18,
+    min_scale: float = 0.25,
+) -> pd.Series:
+    """
+    Progressively reduce exposure as the equity curve approaches its peak.
+    """
+    peak = equity.cummax()
+    dd = (equity / peak - 1.0).abs()
+    scale = np.ones(len(dd))
+    scale = np.where(dd > soft_dd, 1.0 - (dd - soft_dd) / (hard_dd - soft_dd + 1e-9), scale)
+    scale = np.clip(scale, min_scale, 1.0)
+    return weights * pd.Series(scale, index=weights.index)
+
+
+def fractional_kelly(
+    win_rate: float,
+    avg_win: float,
+    avg_loss: float,
+    fraction: float = 0.35,
+) -> float:
+    """Half-to-third Kelly is usually the practical range."""
+    return kelly_fraction(win_rate, avg_win, avg_loss) * fraction

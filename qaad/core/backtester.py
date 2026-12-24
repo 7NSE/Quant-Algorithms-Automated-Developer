@@ -35,10 +35,12 @@ class BacktestResult:
             f"Calmar         {m.get('calmar', 0):>8.2f}",
             f"Profit Factor  {m.get('profit_factor', 0):>8.2f}",
             f"Win Rate       {m.get('win_rate', 0):>8.1%}",
+            f"Expectancy     {m.get('expectancy', 0):>8.4f}",
             f"Total Return   {m.get('total_return', 0):>8.1%}",
         ]
-        if not self.trades.empty:
-            lines.append(f"Trades         {len(self.trades):>8d}")
+        n_trades = int(m.get("trades", 0) or (0 if self.trades.empty else len(self.trades)))
+        if n_trades > 0:
+            lines.append(f"Trades         {n_trades:>8d}")
         return "\n".join(lines)
 
 
@@ -64,7 +66,7 @@ def run_backtest(
     price = data[price_col].astype(float)
     sig = signal.reindex(price.index).fillna(0.0).astype(float)
 
-    # next-bar execution
+    # next-bar execution — critical to avoid look-ahead
     position = sig.shift(1).fillna(0.0)
 
     raw_ret = price.pct_change().fillna(0.0)
@@ -76,11 +78,10 @@ def run_backtest(
     strat_ret = strat_ret - cost
 
     equity = initial_capital * (1.0 + strat_ret).cumprod()
-    # first bar has no return yet
     equity.iloc[0] = initial_capital
 
-    metrics = full_metrics(equity, periods=periods_per_year)
     trades = _extract_trades(position, price)
+    metrics = full_metrics(equity, periods=periods_per_year, trades=trades)
 
     return BacktestResult(
         equity=equity,
@@ -110,7 +111,7 @@ def _extract_trades(position: pd.Series, price: pd.Series) -> pd.DataFrame:
     entry_time = None
     entry_price = None
     direction = 0
-    min_size = 0.05  # ignore tiny residual weights
+    min_size = 0.05
 
     for t, pos in position.items():
         size = abs(pos)
@@ -138,7 +139,6 @@ def _extract_trades(position: pd.Series, price: pd.Series) -> pd.DataFrame:
                 })
 
                 if flipped:
-                    # immediately open the other side
                     entry_time = t
                     entry_price = exit_price
                     direction = 1 if pos > 0 else -1

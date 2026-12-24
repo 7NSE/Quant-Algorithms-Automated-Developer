@@ -231,9 +231,9 @@ class MetaLabelledTrend(Strategy):
         primary = pd.Series(0.0, index=data.index)
         primary[fast_ma > slow_ma] = 1.0
         primary[fast_ma < slow_ma] = -1.0
-        fwd = close.pct_change().shift(-1)
+fwd = close.pct_change().shift(-1)
         correct = ((primary > 0) & (fwd > 0)) | ((primary < 0) & (fwd < 0))
-        hit = correct.astype(float).rolling(self.conf_window).mean()
+        hit = correct.shift(1).rolling(self.conf_window).mean()
         conf = (hit >= self.min_hit_rate).astype(float)
         filtered = primary * conf
         exposure = combine_regimes(trend_regime(close, slow=self.slow, fast=self.fast),

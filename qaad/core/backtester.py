@@ -1,9 +1,4 @@
-"""
-Lightweight vectorized backtester.
-
-Signal in, equity curve + metrics + trade log out.
-Works with discrete (-1/0/1) or continuous position weights.
-"""
+"""Vectorized, next-bar backtester with explicit validation and trading costs."""
 
 from __future__ import annotations
 
@@ -51,40 +46,52 @@ def run_backtest(
     periods_per_year: int = 252,
     price_col: str = "close",
 ) -> BacktestResult:
-    """
-    Basic position-based backtest.
-
-    signal can be -1/0/1 or continuous weights.
-    We shift by 1 bar so there's no look-ahead.
-    Costs hit every time position size changes.
-    """
+    """Backtest target weights using next-bar returns and turnover-based costs."""
     if price_col not in data.columns:
         raise ValueError(f"Column '{price_col}' not found in data")
+    if data.empty:
+        raise ValueError("data must contain at least one row")
+    if not data.index.is_monotonic_increasing or not data.index.is_unique:
+        raise ValueError("data index must be unique and monotonically increasing")
+    if not np.isfinite(initial_capital) or initial_capital <= 0:
+        raise ValueError("initial_capital must be finite and positive")
+    if fee_bps < 0 or slippage_bps < 0:
+        raise ValueError("fee_bps and slippage_bps must be non-negative")
+    if periods_per_year <= 0:
+        raise ValueError("periods_per_year must be positive")
 
-    price = data[price_col].astype(float)
-    sig = signal.reindex(price.index).fillna(0.0).astype(float)
+    price = pd.to_numeric(data[price_col], errors="coerce").astype(float)
+    if not np.isfinite(price.to_numpy()).all() or (price <= 0).any():
+        raise ValueError("price series must contain only finite, strictly positive values")
 
-    # next-bar execution
+    sig = pd.to_numeric(signal.reindex(price.index), errors="coerce").fillna(0.0).astype(float)
+    if not np.isfinite(sig.to_numpy()).all():
+        raise ValueError("signal contains non-finite target weights")
+
+    # A signal observed at t can first affect the return from t to t+1.
     position = sig.shift(1).fillna(0.0)
+    asset_returns = price.pct_change().fillna(0.0)
+    turnover = position.diff().abs().fillna(position.abs())
+    cost_rate = (fee_bps + slippage_bps) / 10_000.0
+    transaction_cost = turnover * cost_rate
 
-    raw_ret = price.pct_change().fillna(0.0)
-    strat_ret = position * raw_ret
+    gross_returns = position * asset_returns
+    net_returns = gross_returns - transaction_cost
+    period_growth = 1.0 + net_returns
+    if (period_growth <= 0).any():
+        raise ValueError(
+            "A period return is <= -100%; equity would be non-positive. "
+            "Review leverage, signal weights, or transaction-cost assumptions."
+        )
 
-    # cost on turnover
-    turnover = position.diff().abs().fillna(0.0)
-    cost = turnover * (fee_bps + slippage_bps) / 10_000.0
-    strat_ret = strat_ret - cost
-
-    equity = initial_capital * (1.0 + strat_ret).cumprod()
-    # first bar has no return yet
+    equity = initial_capital * period_growth.cumprod()
     equity.iloc[0] = initial_capital
-
     metrics = full_metrics(equity, periods=periods_per_year)
     trades = _extract_trades(position, price)
 
     return BacktestResult(
         equity=equity,
-        returns=strat_ret,
+        returns=net_returns,
         positions=position,
         metrics=metrics,
         trades=trades,
@@ -93,57 +100,48 @@ def run_backtest(
             "fee_bps": fee_bps,
             "slippage_bps": slippage_bps,
             "periods_per_year": periods_per_year,
+            "execution": "next_bar",
+            "cost_model": "turnover_x_(fee_bps+slippage_bps)",
         },
     )
 
 
 def _extract_trades(position: pd.Series, price: pd.Series) -> pd.DataFrame:
-    """
-    Build a simple trade log.
-
-    For continuous weights we treat any meaningful size change
-    (crossing zero or flipping sign) as an exit/entry.
-    Small noise in vol-targeted weights is ignored.
-    """
+    """Create directional trade records; final open trades remain unrealized."""
     records = []
     in_trade = False
     entry_time = None
     entry_price = None
     direction = 0
-    min_size = 0.05  # ignore tiny residual weights
+    min_size = 0.05
 
-    for t, pos in position.items():
-        size = abs(pos)
-
+    for timestamp, pos in position.items():
+        size = abs(float(pos))
         if not in_trade:
             if size >= min_size:
                 in_trade = True
-                entry_time = t
-                entry_price = float(price.loc[t])
+                entry_time = timestamp
+                entry_price = float(price.loc[timestamp])
                 direction = 1 if pos > 0 else -1
-        else:
-            flipped = np.sign(pos) != direction and size >= min_size
-            closed = size < min_size
+            continue
 
-            if flipped or closed:
-                exit_price = float(price.loc[t])
-                pnl = (exit_price / entry_price - 1.0) * direction
-                records.append({
-                    "entry_time": entry_time,
-                    "exit_time": t,
-                    "direction": "long" if direction > 0 else "short",
-                    "entry_price": entry_price,
-                    "exit_price": exit_price,
-                    "pnl_pct": pnl,
-                })
-
-                if flipped:
-                    # immediately open the other side
-                    entry_time = t
-                    entry_price = exit_price
-                    direction = 1 if pos > 0 else -1
-                    in_trade = True
-                else:
-                    in_trade = False
+        flipped = np.sign(pos) != direction and size >= min_size
+        closed = size < min_size
+        if flipped or closed:
+            exit_price = float(price.loc[timestamp])
+            pnl = (exit_price / entry_price - 1.0) * direction
+            records.append({
+                "entry_time": entry_time,
+                "exit_time": timestamp,
+                "direction": "long" if direction > 0 else "short",
+                "entry_price": entry_price,
+                "exit_price": exit_price,
+                "pnl_pct": pnl,
+            })
+            if flipped:
+                entry_time, entry_price = timestamp, exit_price
+                direction = 1 if pos > 0 else -1
+            else:
+                in_trade = False
 
     return pd.DataFrame(records)

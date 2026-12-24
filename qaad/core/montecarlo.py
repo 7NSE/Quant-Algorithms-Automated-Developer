@@ -27,6 +27,8 @@ class MonteCarloResult:
     sharpe_mean: float = 0.0
     sharpe_p5: float = 0.0
     sharpe_p50: float = 0.0
+    sharpe_cvar_p5: float = 0.0
+    prob_positive_sharpe: float = 0.0
     maxdd_mean: float = 0.0
     maxdd_p95: float = 0.0
     calmar_p5: float = 0.0
@@ -39,7 +41,9 @@ class MonteCarloResult:
             f"Paths            {self.n_paths:>6d}",
             f"Sharpe mean      {self.sharpe_mean:>8.2f}",
             f"Sharpe 5th pct   {self.sharpe_p5:>8.2f}",
+            f"Sharpe CVaR 5%   {self.sharpe_cvar_p5:>8.2f}",
             f"Sharpe median    {self.sharpe_p50:>8.2f}",
+            f"P(Sharpe > 0)    {self.prob_positive_sharpe:>8.1%}",
             f"MaxDD mean       {self.maxdd_mean:>8.1%}",
             f"MaxDD 95th pct   {self.maxdd_p95:>8.1%}",
             f"Calmar 5th pct   {self.calmar_p5:>8.2f}",
@@ -56,21 +60,23 @@ def _block_bootstrap_returns(
 ) -> np.ndarray:
     """Circular block bootstrap. Returns array of shape (n_paths, n_obs)."""
     rng = np.random.default_rng(seed)
-    r = returns.fillna(0.0).to_numpy()
+    r = returns.fillna(0.0).to_numpy(dtype=float)
     n = len(r)
-    n_blocks = int(np.ceil(n / block_size))
+    if n == 0:
+        raise ValueError("returns must be non-empty")
+    eff_block = max(1, min(block_size, n))
+    n_blocks = int(np.ceil(n / eff_block))
 
-    paths = np.empty((n_paths, n))
+    paths = np.empty((n_paths, n), dtype=float)
     for i in range(n_paths):
         starts = rng.integers(0, n, size=n_blocks)
         chunks = []
         for s in starts:
-            chunk = r[s : s + block_size]
-            if len(chunk) < block_size:
-                chunk = np.concatenate([chunk, r[: block_size - len(chunk)]])
+            chunk = r[s : s + eff_block]
+            if len(chunk) < eff_block:
+                chunk = np.concatenate([chunk, r[: eff_block - len(chunk)]])
             chunks.append(chunk)
-        path = np.concatenate(chunks)[:n]
-        paths[i] = path
+        paths[i] = np.concatenate(chunks)[:n]
     return paths
 
 
@@ -90,25 +96,29 @@ def monte_carlo(
     2. Block-bootstrap many synthetic return paths.
     3. Rebuild a synthetic price series for each path.
     4. Re-generate signals on the synthetic OHLCV and backtest.
-    5. Collect the distribution of key metrics.
+    5. Collect the distribution of key metrics including left-tail statistics.
     """
-    price = data[price_col].astype(float)
-    orig_ret = price.pct_change().fillna(0.0)
+    if n_paths <= 0:
+        raise ValueError("n_paths must be positive")
+    price = pd.to_numeric(data[price_col], errors="coerce").astype(float)
+    orig_ret = price.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
     boot_rets = _block_bootstrap_returns(
         orig_ret, block_size=block_size, n_paths=n_paths, seed=seed
     )
 
     sharpes, maxdds, calmars, cagrs = [], [], [], []
-    rng = np.random.default_rng(seed + 1)
+    rng = np.random.default_rng(None if seed is None else seed + 1)
+    vol_arr = data.get("volume", pd.Series(1.0, index=data.index)).to_numpy(dtype=float)
 
     for i in range(n_paths):
-        syn_close = price.iloc[0] * np.cumprod(1.0 + boot_rets[i])
-        noise = rng.uniform(0.001, 0.006, size=len(syn_close))
-        syn_high = syn_close * (1.0 + noise)
-        syn_low = syn_close * (1.0 - noise)
+        path_ret = np.clip(boot_rets[i], -0.95, 10.0)
+        syn_close = price.iloc[0] * np.cumprod(1.0 + path_ret)
         syn_open = np.roll(syn_close, 1)
         syn_open[0] = price.iloc[0]
+        noise = rng.uniform(0.001, 0.006, size=len(syn_close))
+        syn_high = np.maximum(syn_close, syn_open) * (1.0 + noise)
+        syn_low = np.minimum(syn_close, syn_open) * (1.0 - noise)
 
         syn_data = pd.DataFrame(
             {
@@ -116,7 +126,7 @@ def monte_carlo(
                 "high": syn_high,
                 "low": syn_low,
                 "close": syn_close,
-                "volume": data.get("volume", pd.Series(1.0, index=data.index)).values,
+                "volume": vol_arr,
             },
             index=data.index,
         )
@@ -141,23 +151,29 @@ def monte_carlo(
             calmars.append(0.0)
             cagrs.append(0.0)
 
-    sharpes = np.asarray(sharpes)
-    maxdds = np.asarray(maxdds)
-    calmars = np.asarray(calmars)
-    cagrs = np.asarray(cagrs)
+    sharpes_arr = np.asarray(sharpes, dtype=float)
+    maxdds_arr = np.asarray(maxdds, dtype=float)
+    calmars_arr = np.asarray(calmars, dtype=float)
+    cagrs_arr = np.asarray(cagrs, dtype=float)
+
+    p5 = float(np.percentile(sharpes_arr, 5))
+    tail = sharpes_arr[sharpes_arr <= p5]
+    cvar_p5 = float(np.mean(tail)) if len(tail) > 0 else p5
 
     return MonteCarloResult(
         n_paths=n_paths,
-        sharpe_dist=sharpes,
-        maxdd_dist=maxdds,
-        calmar_dist=calmars,
-        cagr_dist=cagrs,
-        sharpe_mean=float(np.mean(sharpes)),
-        sharpe_p5=float(np.percentile(sharpes, 5)),
-        sharpe_p50=float(np.percentile(sharpes, 50)),
-        maxdd_mean=float(np.mean(maxdds)),
-        maxdd_p95=float(np.percentile(maxdds, 95)),
-        calmar_p5=float(np.percentile(calmars, 5)),
-        cagr_p5=float(np.percentile(cagrs, 5)),
+        sharpe_dist=sharpes_arr,
+        maxdd_dist=maxdds_arr,
+        calmar_dist=calmars_arr,
+        cagr_dist=cagrs_arr,
+        sharpe_mean=float(np.mean(sharpes_arr)),
+        sharpe_p5=p5,
+        sharpe_p50=float(np.percentile(sharpes_arr, 50)),
+        sharpe_cvar_p5=cvar_p5,
+        prob_positive_sharpe=float(np.mean(sharpes_arr > 0.0)),
+        maxdd_mean=float(np.mean(maxdds_arr)),
+        maxdd_p95=float(np.percentile(maxdds_arr, 95)),
+        calmar_p5=float(np.percentile(calmars_arr, 5)),
+        cagr_p5=float(np.percentile(cagrs_arr, 5)),
         meta={"block_size": block_size, "seed": seed},
     )

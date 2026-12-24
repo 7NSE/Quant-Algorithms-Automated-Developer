@@ -103,9 +103,9 @@ def make_regime_switching_ohlcv(
     ])
 
     params = {
-        0: (0.00045, 0.011),
-        1: (-0.00055, 0.022),
-        2: (0.00005, 0.007),
+        0: (0.00070, 0.010),  # bull: positive drift, moderate vol
+        1: (-0.00070, 0.018),  # bear: negative drift, elevated vol
+        2: (0.00005, 0.007),  # chop: flat drift, low vol
     }
 
     regimes = np.zeros(n, dtype=int)
@@ -113,30 +113,28 @@ def make_regime_switching_ohlcv(
     for t in range(1, n):
         regimes[t] = rng.choice(3, p=trans[regimes[t - 1]])
 
+    raw_shocks = rng.normal(0.0, 1.0, size=n)
+    jump_mask = rng.random(n) < 0.008
+    jump_size = rng.normal(0.0, 0.022, size=n) * jump_mask
+
     returns = np.empty(n)
+    vol_state = 1.0
     for t in range(n):
         mu, sigma = params[regimes[t]]
-        returns[t] = rng.normal(mu, sigma)
-
-    vol = np.full(n, 0.012)
-    for t in range(1, n):
-        vol[t] = 0.85 * vol[t - 1] + 0.15 * abs(returns[t - 1])
-        returns[t] *= (vol[t] / 0.012)
+        if t > 0:
+            prev_sigma = params[regimes[t - 1]][1]
+            shock_ratio = abs(returns[t - 1]) / max(prev_sigma, 1e-6)
+            vol_state = float(np.clip(0.88 * vol_state + 0.12 * shock_ratio, 0.65, 1.8))
+        returns[t] = np.clip(mu + sigma * vol_state * raw_shocks[t] + jump_size[t], -0.25, 0.25)
 
     close = start_price * np.cumprod(1.0 + returns)
 
     noise = rng.uniform(0.0015, 0.007, size=n)
-    high = close * (1.0 + noise)
-    low = close * (1.0 - noise)
     open_ = np.roll(close, 1)
     open_[0] = start_price
+    high = np.maximum(close, open_) * (1.0 + noise)
+    low = np.minimum(close, open_) * (1.0 - noise)
     volume = rng.integers(2_000, 80_000, size=n).astype(float)
-
-    jump_mask = rng.random(n) < 0.008
-    jump_size = rng.normal(0, 0.025, size=n)
-    close = close * (1.0 + jump_mask * jump_size)
-    high = np.maximum(high, close)
-    low = np.minimum(low, close)
 
     idx = pd.date_range("2018-01-01", periods=n, freq="B")
     df = pd.DataFrame(

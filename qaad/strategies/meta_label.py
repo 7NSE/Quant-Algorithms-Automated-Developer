@@ -93,9 +93,13 @@ class MetaLabelStrategy(Strategy):
         last_fit = -refit_every
 
         for i in range(min_train, len(close)):
+            train_end = max(0, i - self.max_holding)
+            if train_end < 40:
+                conf.iloc[i] = 0.5
+                continue
             if i - last_fit >= refit_every or model is None:
-                train_x = X_all.iloc[:i].values
-                train_y = y.iloc[:i].values
+                train_x = X_all.iloc[:train_end].values
+                train_y = y.iloc[:train_end].values
                 if len(np.unique(train_y)) < 2:
                     conf.iloc[i] = 0.5
                     continue

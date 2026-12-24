@@ -64,7 +64,8 @@ def max_drawdown(equity: pd.Series) -> float:
     if (eq <= 0).any():
         return 1.0
     drawdown = eq / eq.cummax() - 1.0
-    return float(np.clip(-drawdown.min(), 0.0, 1.0))
+    value = float(np.clip(-drawdown.min(), 0.0, 1.0))
+    return 0.0 if value == 0.0 else value
 
 
 def cagr(equity: pd.Series, periods: int = 252) -> float:
@@ -102,6 +103,20 @@ def win_rate(returns: pd.Series) -> float:
     return float((r > 0).mean()) if len(r) else 0.0
 
 
+def cvar(returns: pd.Series, alpha: float = 0.05) -> float:
+    """Historical expected shortfall (positive loss magnitude) at tail level alpha."""
+    if not (0.0 < alpha < 1.0):
+        raise ValueError("alpha must be strictly between 0 and 1")
+    r = _clean(returns)
+    if len(r) < 5:
+        return 0.0
+    cutoff = float(np.percentile(r.to_numpy(dtype=float), alpha * 100.0))
+    tail = r[r <= cutoff]
+    if tail.empty:
+        return 0.0
+    return float(max(0.0, -tail.mean()))
+
+
 def ulcer_index(equity: pd.Series) -> float:
     eq = _clean(equity)
     if len(eq) < 2:
@@ -126,6 +141,7 @@ def full_metrics(equity: pd.Series, periods: int = 252, risk_free: float = 0.0) 
         "profit_factor": profit_factor(returns),
         "win_rate": win_rate(returns),
         "ulcer_index": ulcer_index(eq),
+        "cvar_95": cvar(returns, alpha=0.05),
         "total_return": total_return,
         "n_periods": float(len(returns)),
     }

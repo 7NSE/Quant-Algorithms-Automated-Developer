@@ -20,6 +20,7 @@ from .montecarlo import monte_carlo, MonteCarloResult
 from . import features
 from . import labels
 from . import reality_sim
+from . import diagnostics
 
 __all__ = [
     "full_metrics",
@@ -59,4 +60,5 @@ __all__ = [
     "features",
     "labels",
     "reality_sim",
+    "diagnostics",
 ]

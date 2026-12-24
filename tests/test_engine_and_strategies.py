@@ -344,4 +344,42 @@ def test_scorer_sample_shrinkage_cvar_stress_and_summary():
     assert "sub_scores" in long_sample.details
 
 
+def test_diagnostics_computes_over_100_finite_stats():
+    from qaad.core.diagnostics import compute_100plus_stats
+
+    rng = np.random.default_rng(7)
+    idx = pd.date_range("2020-01-01", periods=600, freq="B")
+    rets = pd.Series(rng.normal(0.0005, 0.01, len(idx)), index=idx)
+    bench = pd.Series(rng.normal(0.0003, 0.012, len(idx)), index=idx)
+    eq = 100_000.0 * (1.0 + rets).cumprod()
+    w = pd.DataFrame({"A": np.full(len(idx), 0.6), "B": np.full(len(idx), 0.4)}, index=idx)
+    costs = pd.Series(np.full(len(idx), 0.0001), index=idx)
+
+    stats = compute_100plus_stats(rets, equity=eq, weights=w, benchmark_returns=bench, costs=costs, n_trials=12)
+    assert len(stats) >= 115
+    assert all(np.isfinite(v) for v in stats.values())
+    assert 0.0 <= stats["psr_gt0"] <= 1.0
+    assert 0.0 <= stats["dsr_prob"] <= 1.0
+    assert 0.0 <= stats["jb_pvalue"] <= 1.0
+    assert stats["var_99"] >= stats["var_95"] >= stats["var_90"] >= 0.0
+    assert stats["cvar_99"] >= stats["cvar_95"] >= stats["cvar_90"] >= 0.0
+    assert stats["avg_gross_leverage"] == pytest.approx(1.0)
+
+
+def test_diagnostics_handles_flat_and_nonfinite_inputs():
+    from qaad.core.diagnostics import compute_100plus_stats
+
+    flat = pd.Series([0.0] * 30)
+    st_flat = compute_100plus_stats(flat)
+    assert len(st_flat) >= 115
+    assert all(np.isfinite(v) for v in st_flat.values())
+    assert st_flat["sharpe"] == 0.0
+    assert st_flat["max_drawdown"] == 0.0
+
+    noisy = pd.Series([0.01, np.nan, np.inf, -np.inf, -0.005, 0.002] * 10)
+    st_noisy = compute_100plus_stats(noisy)
+    assert all(np.isfinite(v) for v in st_noisy.values())
+
+
+
 

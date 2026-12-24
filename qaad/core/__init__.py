@@ -9,6 +9,7 @@ from .regime import (
 from .position_sizing import vol_target_weights, risk_parity_weights, apply_exposure_cap
 from .montecarlo import monte_carlo, MonteCarloResult
 from . import features
+from . import labels
 
 __all__ = [
     "full_metrics",
@@ -38,4 +39,5 @@ __all__ = [
     "monte_carlo",
     "MonteCarloResult",
     "features",
+    "labels",
 ]

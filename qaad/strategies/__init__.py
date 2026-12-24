@@ -18,6 +18,7 @@ from .cross_section import (
     align_panels,
     cross_sectional_ranks,
 )
+from .portfolio import EnsembleWithCrossSection
 
 __all__ = [
     "Strategy",
@@ -34,4 +35,5 @@ __all__ = [
     "CrossSectionalComposite",
     "align_panels",
     "cross_sectional_ranks",
+    "EnsembleWithCrossSection",
 ]

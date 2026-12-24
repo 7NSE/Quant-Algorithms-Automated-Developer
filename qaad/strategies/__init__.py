@@ -12,6 +12,12 @@ from .advanced import (
     ResidualMeanReversion,
 )
 from .adaptive_ensemble import AdaptiveRegimeEnsemble
+from .cross_section import (
+    CrossSectionalMomentum,
+    CrossSectionalComposite,
+    align_panels,
+    cross_sectional_ranks,
+)
 
 __all__ = [
     "Strategy",
@@ -24,4 +30,8 @@ __all__ = [
     "BreakoutWithFilter",
     "ResidualMeanReversion",
     "AdaptiveRegimeEnsemble",
+    "CrossSectionalMomentum",
+    "CrossSectionalComposite",
+    "align_panels",
+    "cross_sectional_ranks",
 ]

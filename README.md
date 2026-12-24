@@ -186,11 +186,5 @@ print(trader.summary())
 
 ---
 
-### Disclaimer
-
-Research / educational only.  
-Past performance does not guarantee future results.  
-Validate thoroughly before risking real capital.
-
 **Author:** [7NSE](https://github.com/7NSE)  
 **License:** MIT

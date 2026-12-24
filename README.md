@@ -21,9 +21,9 @@ It can also take any existing strategy / bot and assign it a **0–100 Algo Leve
 | **Evolutionary optimizer** | ✅ | Real GA with WF + MC fitness (`python -m qaad.evolve`) |
 | Comparison scripts | ✅ | Basic, advanced, ensemble, full robust ranking |
 | Regime-switching data | ✅ | Bull / bear / chop Markov + GARCH + jumps |
-| Natural-language → strategy | 🚧 | Scaffold in place |
+| **NL → strategy agent** | 🚧 | Template-based code gen (SMA, RSI, breakout, trend+vol) |
 | Multi-agent evolutionary loop | 🚧 | Parameter GA done; full hypothesis agents next |
-| Live / paper-trading adapter | 🚧 | Planned |
+| **Paper-trading adapter** | 🚧 | yfinance feed + position sizing + cost model + equity log |
 
 ---
 
@@ -90,6 +90,10 @@ qaad/
 │   ├── examples.py         # SMA, RSI, Bollinger, vol breakout
 │   ├── advanced.py         # Trend+Vol, MultiFactor, Breakout, Residual MR
 │   └── adaptive_ensemble.py
+├── agents/
+│   └── nl_strategy.py      # natural-language → strategy code
+├── live/
+│   └── paper.py            # paper-trading adapter
 ├── utils/
 │   └── data.py             # synthetic (GBM, regime-switch, GARCH) + yfinance
 ├── score.py
@@ -107,30 +111,29 @@ examples/
 
 ```python
 from qaad.utils.data import make_regime_switching_ohlcv, try_yfinance
-from qaad.strategies import AdaptiveRegimeEnsemble, TrendFollowingVolTarget
+from qaad.strategies import AdaptiveRegimeEnsemble
 from qaad.core.montecarlo import monte_carlo
 from qaad.core.walkforward import walk_forward
+from qaad.agents import generate_from_idea, instantiate_from_idea
+from qaad.live import PaperTrader
 
-# Realistic synthetic data (bull/bear/chop regimes)
+# Realistic synthetic data
 data = make_regime_switching_ohlcv(n=2000, seed=42)
-
-# Or real data
-# data = try_yfinance("SPY", period="5y")
 
 ens = AdaptiveRegimeEnsemble(target_vol=0.11, max_leverage=1.8)
 bt = ens.run(data, fee_bps=4, slippage_bps=2.5)
 print(bt.summary())
 
-score = ens.score(data)
-print(f"Level score: {score.total:.1f} → {score.level}")
+# Natural-language idea → live strategy
+gen = generate_from_idea("RSI mean reversion period 10 lower 25 upper 75")
+print(gen.source_code)
+strat = instantiate_from_idea("SMA crossover fast 15 slow 50")
+print(strat.run(data).summary())
 
-# Walk-forward
-wf = walk_forward(data, ens.generate_signals, train_bars=504, test_bars=126)
-print(wf.summary())
-
-# Monte-Carlo left-tail
-mc = monte_carlo(data, ens.generate_signals, n_paths=100)
-print(mc.summary())
+# Paper trading (requires yfinance + network)
+# trader = PaperTrader(strategy=ens, symbol="SPY")
+# trader.run_once()
+# print(trader.summary())
 ```
 
 ---
@@ -139,19 +142,10 @@ print(mc.summary())
 
 ```bash
 python -m qaad.evolve --strategy trend     --generations 10 --population 16
-python -m qaad.evolve --strategy mom       --generations 8  --population 12
-python -m qaad.evolve --strategy breakout  --generations 8  --population 12
-python -m qaad.evolve --strategy residual  --generations 8  --population 12
 python -m qaad.evolve --strategy ensemble  --generations 8  --population 10
 ```
 
-**Fitness function**
-
-```
-0.55 × OOS Sharpe  +  0.25 × MC 5th-pct Sharpe  −  0.20 × (MC 95th-pct MaxDD × 5)
-```
-
-Best parameter sets are printed and can be dropped straight into the corresponding strategy class.
+**Fitness** = `0.55·OOS_Sharpe + 0.25·MC_5th_Sharpe − 0.20·(MC_95th_MaxDD×5)`
 
 ---
 
@@ -164,9 +158,11 @@ Best parameter sets are printed and can be dropped straight into the correspondi
 - [x] Monte-Carlo robustness
 - [x] Adaptive Regime Ensemble
 - [x] Evolutionary parameter optimizer (GA)
-- [ ] Natural-language → strategy code agent
+- [x] NL → strategy agent (template scaffold)
+- [x] Paper-trading adapter (scaffold)
 - [ ] Multi-agent evolutionary loop (hypothesis → code → test → mutate)
-- [ ] Live / paper-trading adapter
+- [ ] Full LLM-backed NL agent
+- [ ] Broker live adapter (IBKR / CCXT)
 
 ---
 

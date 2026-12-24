@@ -38,11 +38,11 @@ Continuous piecewise-linear scoring across five weighted dimensions (`qaad.core.
 
 | Dimension | Weight | Metrics & Sub-Weights | Guards & Adjustments |
 |-----------|-------:|-----------------------|----------------------|
-| **Performance** | **25%** | Sharpe (40), Sortino (25), Profit Factor (20), CAGR (15) | Confidence shrinkage toward 50 when `n_periods < 252` (`short_sample_warning` if `< 126`) |
-| **Robustness** | **25%** | Walk-forward ratio & fold consistency (45), parameter sensitivity (25), MC left-tail — p5 Sharpe, CVaR 5%, `P(Sh > 0)`, p95 MaxDD (30) | Fold dispersion penalty (`fold_sharpe_std > 1.2`), cost/latency stress retention (`-6` to `+5`), overfit cap (`≤ 22` if IS Sharpe `> 1.2` & WF `< 0.40`) |
-| **Risk Control** | **20%** | Max Drawdown (45 / 55), Ulcer Index (20 / 25), Calmar (20), daily CVaR 95% (15 when provided) | `fat_tail_warning` if CVaR 95% `≥ 3.0%`; flat-cash equity capped at `≤ 50` |
-| **Sophistication** | **15%** | Feature depth (capped), regime filters, adaptive sizing, multi-timeframe, vol target / risk parity, ML, meta-label, stops, multi-asset | Capped per category so extra noisy features cannot dominate architecture |
-| **Implementation** | **15%** | Transaction costs, no look-ahead, realistic slippage, clean code, position sizing, optional delay & financing realism | Hard cap (`≤ 20` dim, **`≤ 38` total**) with `lookahead_bias_detected` if `no_lookahead == 0` |
+| **Performance** | **57.8%** | Sharpe (40), Sortino (25), Profit Factor (20), CAGR (15) | Confidence shrinkage toward 50 when `n_periods < 252` (`short_sample_warning` if `< 126`) |
+| **Robustness** | **84.6** | Walk-forward ratio & fold consistency (45), parameter sensitivity (25), MC left-tail — p5 Sharpe, CVaR 5%, `P(Sh > 0)`, p95 MaxDD (30) | Fold dispersion penalty (`fold_sharpe_std > 1.2`), cost/latency stress retention (`-6` to `+5`), overfit cap (`≤ 22` if IS Sharpe `> 1.2` & WF `< 0.40`) |
+| **Risk Control** | **72.8%** | Max Drawdown (45 / 55), Ulcer Index (20 / 25), Calmar (20), daily CVaR 95% (15 when provided) | `fat_tail_warning` if CVaR 95% `≥ 3.0%`; flat-cash equity capped at `≤ 50` |
+| **Sophistication** | **96%** | Feature depth (capped), regime filters, adaptive sizing, multi-timeframe, vol target / risk parity, ML, meta-label, stops, multi-asset | Capped per category so extra noisy features cannot dominate architecture |
+| **Implementation** | **100%** | Transaction costs, no look-ahead, realistic slippage, clean code, position sizing, optional delay & financing realism | Hard cap (`≤ 20` dim, **`≤ 38` total**) with `lookahead_bias_detected` if `no_lookahead == 0` |
 
 | Score Range | Tier | Meaning |
 |------------:|------|---------|

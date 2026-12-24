@@ -19,6 +19,7 @@ from .position_sizing import (
 from .montecarlo import monte_carlo, MonteCarloResult
 from . import features
 from . import labels
+from . import reality_sim
 
 __all__ = [
     "full_metrics",
@@ -57,4 +58,5 @@ __all__ = [
     "MonteCarloResult",
     "features",
     "labels",
+    "reality_sim",
 ]

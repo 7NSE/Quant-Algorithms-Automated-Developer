@@ -299,9 +299,13 @@ class AdaptiveRegimeEnsemble(Strategy):
             weights[name] * (sleeve_signals[name] * (scale_unit / sleeve_tvols[name]))
             for name in sleeve_signals
         )
-        # Convert combined leveraged view back to directional conviction [-1, 1] using realized vol.
+        # Convert combined leveraged view back to directional conviction using realized vol.
         r_vol = (close.pct_change().ewm(span=20, adjust=False, min_periods=10).std() * np.sqrt(252.0)).clip(lower=0.04)
-        combined_dir = (combined_unit * (r_vol / scale_unit)).clip(-1.25, 1.25)
+        combined_raw = combined_unit * (r_vol / scale_unit)
+        # Re-normalize by causal rolling RMS dispersion so blending many uncorrelated
+        # sleeves does not collapse the portfolio's effective risk budget.
+        rms = np.sqrt((combined_raw ** 2).ewm(span=60, adjust=False, min_periods=15).mean()).clip(lower=0.25)
+        combined_dir = (combined_raw / rms).clip(-1.35, 1.35)
 
         er = efficiency_ratio(close, window=20)
         gate = (0.55 + 0.45 * er).clip(0.0, 1.0) * panic_gate(close)

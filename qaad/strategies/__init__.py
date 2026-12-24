@@ -29,6 +29,7 @@ from .crazy_edge import (
     MetaLabelledTrend,
     ResidualMomentumHybrid,
 )
+from .institutional import MultiAssetAlphaPortfolio
 
 __all__ = [
     "Strategy",
@@ -54,4 +55,5 @@ __all__ = [
     "FundingCarry",
     "MetaLabelledTrend",
     "ResidualMomentumHybrid",
+    "MultiAssetAlphaPortfolio",
 ]

@@ -22,6 +22,9 @@ from qaad.strategies import (
     AdaptiveRegimeEnsemble,
 )
 from qaad.core.scoring import AlgoLevelScorer, compare_algos
+from qaad.core.walkforward import walk_forward
+from qaad.core.montecarlo import monte_carlo
+from qaad.core.robustness import parameter_sensitivity
 
 console = Console()
 
@@ -33,19 +36,46 @@ def main():
     console.print(f"Bars: {len(data)}  |  {data.index[0].date()} → {data.index[-1].date()}\n")
 
     strategies = [
-        ("Trend + Vol Target", TrendFollowingVolTarget(target_vol=0.12)),
-        ("Multi-Factor Momentum", MultiFactorMomentum(target_vol=0.10)),
-        ("Filtered Breakout", BreakoutWithFilter(target_vol=0.15)),
-        ("Residual Mean-Reversion", ResidualMeanReversion(target_vol=0.08)),
-        ("Adaptive Regime Ensemble", AdaptiveRegimeEnsemble(target_vol=0.11, max_leverage=1.8)),
+        ("Trend + Vol Target", TrendFollowingVolTarget, {"target_vol": 0.12}),
+        ("Multi-Factor Momentum", MultiFactorMomentum, {"target_vol": 0.10}),
+        ("Filtered Breakout", BreakoutWithFilter, {"target_vol": 0.14}),
+        ("Residual Mean-Reversion", ResidualMeanReversion, {"target_vol": 0.08}),
+        ("Adaptive Regime Ensemble", AdaptiveRegimeEnsemble, {"target_vol": 0.12, "max_leverage": 1.8}),
     ]
 
     scorer = AlgoLevelScorer()
     scores = {}
 
-    for label, strat in strategies:
+    for label, strat_cls, params in strategies:
+        strat = strat_cls(**params)
         bt = strat.run(data, fee_bps=4.0, slippage_bps=2.5)
         m = bt.metrics
+
+        wf = walk_forward(
+            data,
+            signal_fn=strat.generate_signals,
+            train_bars=504,
+            test_bars=126,
+            step_bars=126,
+            fee_bps=4.0,
+            slippage_bps=2.5,
+        )
+        mc = monte_carlo(
+            data,
+            signal_fn=strat.generate_signals,
+            n_paths=40,
+            block_size=21,
+            fee_bps=4.0,
+            slippage_bps=2.5,
+            seed=42,
+        )
+        sens = parameter_sensitivity(
+            data,
+            strategy_factory=strat_cls,
+            base_params=params,
+            fee_bps=4.0,
+            slippage_bps=2.5,
+        )
 
         is_ensemble = "Ensemble" in label
         soph = {
@@ -66,7 +96,15 @@ def main():
 
         score = scorer.score(
             metrics=m,
-            robustness_metrics={"walk_forward_ratio": 0.75, "param_sensitivity": 0.30},
+            robustness_metrics={
+                "walk_forward_ratio": wf.oos_is_ratio,
+                "oos_sharpe": wf.avg_oos_sharpe,
+                "positive_fold_frac": wf.positive_fold_frac,
+                "param_sensitivity": sens.sensitivity,
+                "mc_sharpe_p5": mc.sharpe_p5,
+                "mc_maxdd_p95": mc.maxdd_p95,
+                "mc_prob_positive": mc.prob_positive_sharpe,
+            },
             sophistication_signals=soph,
             implementation_signals=impl,
         )
@@ -74,9 +112,10 @@ def main():
 
         console.print(
             f"[bold]{label}[/bold]\n"
-            f"  Sharpe {m['sharpe']:.2f}  |  Sortino {m['sortino']:.2f}  |  "
-            f"CAGR {m['cagr']:.1%}  |  MaxDD {m['max_drawdown']:.1%}  |  "
-            f"Score {score.total:.1f} ({score.level})\n"
+            f"  Sharpe {m['sharpe']:.2f}  |  Sortino {m['sortino']:.2f}  |  PF {m['profit_factor']:.2f}  |  "
+            f"CAGR {m['cagr']:.1%}  |  MaxDD {m['max_drawdown']:.1%}\n"
+            f"  OOS/IS {wf.oos_is_ratio:.2f}  |  Sens {sens.sensitivity:.2f}  |  "
+            f"MC p5 Sh {mc.sharpe_p5:.2f}  |  Score {score.total:.1f} ({score.level})\n"
         )
 
     ranking = compare_algos(scores)
@@ -87,17 +126,19 @@ def main():
     table.add_column("Score", justify="right")
     table.add_column("Level")
     table.add_column("Perf", justify="right")
+    table.add_column("Rob", justify="right")
     table.add_column("Risk", justify="right")
     table.add_column("Soph", justify="right")
 
     for idx, row in ranking.iterrows():
-        style = "green" if row["total"] >= 70 else "yellow" if row["total"] >= 55 else "red"
+        style = "green" if row["total"] >= 75 else "yellow" if row["total"] >= 60 else "red"
         table.add_row(
             str(idx),
             row["algo"],
             f"{row['total']:.1f}",
             f"[{style}]{row['level']}[/{style}]",
             f"{row['performance']:.0f}",
+            f"{row['robustness']:.0f}",
             f"{row['risk_control']:.0f}",
             f"{row['sophistication']:.0f}",
         )

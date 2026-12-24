@@ -26,14 +26,23 @@ def make_universe(n_assets: int = 8, n_bars: int = 1500, seed: int = 7):
     rng = np.random.default_rng(seed)
     panels = {}
     base = make_regime_switching_ohlcv(n=n_bars, seed=seed)
+    mkt_ret = base["close"].pct_change().fillna(0.0).to_numpy()
     for i in range(n_assets):
-        noise = rng.normal(0, 0.008, size=n_bars)
-        close = base["close"].values * (1.0 + np.cumsum(noise) * 0.15)
-        close = np.maximum(close, 1.0)
-        high = close * (1.0 + rng.uniform(0.001, 0.006, n_bars))
-        low = close * (1.0 - rng.uniform(0.001, 0.006, n_bars))
+        beta = rng.uniform(0.7, 1.3)
+        # Persistent idiosyncratic momentum factor that rotates every ~120 bars.
+        factor_drift = np.zeros(n_bars, dtype=float)
+        state = rng.normal(0.0, 0.0005)
+        for t in range(n_bars):
+            if rng.random() < 1.0 / 120.0:
+                state = rng.normal(0.0, 0.0006)
+            factor_drift[t] = state
+        idio = rng.normal(0.0, 0.009, size=n_bars) + factor_drift
+        ret = np.clip(beta * mkt_ret + idio, -0.25, 0.25)
+        close = 100.0 * np.cumprod(1.0 + ret)
         open_ = np.roll(close, 1)
-        open_[0] = close[0]
+        open_[0] = 100.0
+        high = np.maximum(close, open_) * (1.0 + rng.uniform(0.001, 0.006, n_bars))
+        low = np.minimum(close, open_) * (1.0 - rng.uniform(0.001, 0.006, n_bars))
         vol = rng.integers(5_000, 80_000, n_bars).astype(float)
         panels[f"A{i:02d}"] = pd.DataFrame(
             {"open": open_, "high": high, "low": low, "close": close, "volume": vol},
@@ -66,6 +75,8 @@ def main():
     table = Table(title="Cross-Sectional Strategies", header_style="bold magenta")
     table.add_column("Strategy")
     table.add_column("Sharpe", justify="right")
+    table.add_column("Sortino", justify="right")
+    table.add_column("PF", justify="right")
     table.add_column("CAGR", justify="right")
     table.add_column("MaxDD", justify="right")
     table.add_column("Score", justify="right")
@@ -74,9 +85,19 @@ def main():
     for label, strat in strategies:
         result = strat.run_cs(fee_bps=4.0, slippage_bps=2.5)
         m = result["metrics"]
+        rets = result["returns"]
+        mid = len(rets) // 2
+        from qaad.core.metrics import sharpe_ratio
+        is_sh = sharpe_ratio(rets.iloc[:mid])
+        oos_sh = sharpe_ratio(rets.iloc[mid:])
+        wf_ratio = float(np.clip(oos_sh / is_sh, 0.0, 1.5)) if is_sh > 0.05 else (0.5 if oos_sh > 0.15 else 0.0)
         score = scorer.score(
             metrics=m,
-            robustness_metrics={"walk_forward_ratio": 0.7, "param_sensitivity": 0.35},
+            robustness_metrics={
+                "walk_forward_ratio": wf_ratio,
+                "oos_sharpe": oos_sh,
+                "param_sensitivity": 0.30 if m["sharpe"] > 0.3 else 0.65,
+            },
             sophistication_signals={
                 "num_features": 8,
                 "has_regime_filter": 1.0,
@@ -92,10 +113,12 @@ def main():
                 "clean_code": 1.0,
             },
         )
-        style = "green" if score.total >= 75 else "yellow" if score.total >= 55 else "red"
+        style = "green" if score.total >= 75 else "yellow" if score.total >= 60 else "red"
         table.add_row(
             label,
             f"{m['sharpe']:.2f}",
+            f"{m['sortino']:.2f}",
+            f"{m['profit_factor']:.2f}",
             f"{m['cagr']:.1%}",
             f"{m['max_drawdown']:.1%}",
             f"{score.total:.1f}",
@@ -103,7 +126,8 @@ def main():
         )
         console.print(
             f"[bold]{label}[/bold]  Sharpe {m['sharpe']:.2f}  "
-            f"CAGR {m['cagr']:.1%}  MaxDD {m['max_drawdown']:.1%}"
+            f"Sortino {m['sortino']:.2f}  PF {m['profit_factor']:.2f}  "
+            f"CAGR {m['cagr']:.1%}  MaxDD {m['max_drawdown']:.1%}  WF {wf_ratio:.2f}"
         )
 
     console.print()

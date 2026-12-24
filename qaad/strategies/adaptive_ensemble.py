@@ -24,14 +24,18 @@ from qaad.core.regime import (
     trend_regime,
     volatility_regime,
     risk_on_off,
-    combine_regimes,
     trend_strength,
     volatility_score,
     risk_score,
     panic_gate,
 )
-from qaad.core.position_sizing import vol_target_weights, apply_exposure_cap
-from qaad.core.features import realised_vol_close, momentum
+from qaad.core.position_sizing import (
+    vol_target_weights,
+    apply_exposure_cap,
+    smooth_signal,
+    apply_rebalance_deadband,
+)
+from qaad.core.features import realised_vol_close, momentum, efficiency_ratio
 
 
 class AdaptiveRegimeEnsemble(Strategy):
@@ -39,11 +43,15 @@ class AdaptiveRegimeEnsemble(Strategy):
 
     def __init__(
         self,
-        target_vol: float = 0.11,
+        target_vol: float = 0.12,
         max_leverage: float = 1.8,
         min_weight: float = 0.05,
         cash_gate: float = 0.15,
         use_online_affinities: bool = False,
+        use_adaptive_weights: bool = True,
+        adaptive_window: int = 126,
+        smooth_span: int = 3,
+        rebalance_deadband: float = 0.05,
         online_min_train: int = 150,
         online_refit_every: int = 25,
         trend_kwargs: Optional[Dict] = None,
@@ -58,45 +66,73 @@ class AdaptiveRegimeEnsemble(Strategy):
         self.min_weight = min_weight
         self.cash_gate = cash_gate
         self.use_online_affinities = use_online_affinities
+        self.use_adaptive_weights = use_adaptive_weights
+        self.adaptive_window = adaptive_window
+        self.smooth_span = smooth_span
+        self.rebalance_deadband = rebalance_deadband
         self.online_min_train = online_min_train
         self.online_refit_every = online_refit_every
 
         self.trend = TrendFollowingVolTarget(
-            **(trend_kwargs or {"fast": 20, "slow": 100, "target_vol": 0.14, "max_leverage": 2.0})
+            **(trend_kwargs or {"fast": 16, "slow": 72, "target_vol": 0.12, "max_leverage": 1.8, "rebalance_deadband": 0.0})
         )
-        self.mom = MultiFactorMomentum(**(mom_kwargs or {"target_vol": 0.12}))
+        self.mom = MultiFactorMomentum(
+            **(mom_kwargs or {"horizons": (15, 45, 90), "target_vol": 0.12, "rebalance_deadband": 0.0})
+        )
         self.breakout = BreakoutWithFilter(
-            **(breakout_kwargs or {"channel": 55, "exit_channel": 20, "target_vol": 0.16})
+            **(breakout_kwargs or {"channel": 40, "exit_channel": 16, "target_vol": 0.12, "rebalance_deadband": 0.0})
         )
         self.residual = ResidualMeanReversion(
-            **(residual_kwargs or {"trend_window": 100, "entry_z": 1.5, "target_vol": 0.09})
+            **(residual_kwargs or {"trend_window": 80, "z_window": 40, "entry_z": 1.75, "target_vol": 0.10, "rebalance_deadband": 0.0})
         )
 
     def _sleeve_affinities(self, close, trend, vol, risk):
-        ones = pd.Series(1.0, index=close.index)
-        a_trend = ones.copy()
-        a_trend[trend == 0] *= 0.45
-        a_trend[trend < 0] *= 0.55
-        a_trend[vol > 0] *= 0.50
-        a_trend[risk < 0] *= 0.60
-        a_mom = ones.copy()
-        a_mom[risk < 0] *= 0.40
-        a_mom[trend == 0] *= 0.70
-        a_mom[vol > 0] *= 0.65
-        a_break = ones.copy()
-        a_break[vol <= 0] *= 0.40
-        a_break[trend == 0] *= 0.55
-        a_break[risk < 0] *= 0.50
-        a_resid = ones.copy()
-        a_resid[vol > 0] *= 0.25
-        a_resid[trend != 0] *= 0.45
-        a_resid[risk < 0] *= 0.70
+        er = efficiency_ratio(close, window=20)
+        trending = (er > 0.30).astype(float)
+        choppy = (1.0 - er).clip(0.0, 1.0)
+
+        a_trend = (0.55 + 0.45 * er).clip(0.25, 1.0)
+        a_trend = a_trend * np.where(trend == 0, 0.70, 1.0)
+        a_trend = a_trend * np.where(vol > 0, 0.75, 1.0)
+
+        a_mom = (0.65 + 0.35 * er).clip(0.35, 1.0)
+        a_mom = a_mom * np.where(vol > 0, 0.80, 1.0)
+
+        a_break = (0.40 + 0.60 * trending).clip(0.25, 1.0)
+        a_break = a_break * np.where(trend == 0, 0.65, 1.0)
+
+        # Residual mean reversion receives weight primarily in low-efficiency calm chop.
+        a_resid = (0.15 + 0.55 * choppy).clip(0.10, 0.75)
+        a_resid = a_resid * np.where(vol > 0, 0.25, 1.0)
+        a_resid = a_resid * np.where(trend != 0, 0.50, 1.0)
+
         return {
-            "trend": a_trend.clip(0.0, 1.0),
-            "mom": a_mom.clip(0.0, 1.0),
-            "breakout": a_break.clip(0.0, 1.0),
-            "residual": a_resid.clip(0.0, 1.0),
+            "trend": pd.Series(a_trend, index=close.index, dtype=float).clip(0.0, 1.0),
+            "mom": pd.Series(a_mom, index=close.index, dtype=float).clip(0.0, 1.0),
+            "breakout": pd.Series(a_break, index=close.index, dtype=float).clip(0.0, 1.0),
+            "residual": pd.Series(a_resid, index=close.index, dtype=float).clip(0.0, 1.0),
         }
+
+    def _causal_performance_tilts(
+        self,
+        close: pd.Series,
+        sleeve_signals: Dict[str, pd.Series],
+    ) -> Dict[str, pd.Series]:
+        """Strictly causal trailing risk-adjusted tilt per sleeve."""
+        asset_ret = close.pct_change().replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        tilts: Dict[str, pd.Series] = {}
+        w = max(40, int(self.adaptive_window))
+        for name, sig in sleeve_signals.items():
+            # Lagged position realized on bar t uses only signal through t-1.
+            pos = sig.shift(1).fillna(0.0)
+            strat_ret = pos * asset_ret
+            mu = strat_ret.rolling(w, min_periods=max(20, w // 3)).mean()
+            sd = strat_ret.rolling(w, min_periods=max(20, w // 3)).std().replace(0, np.nan)
+            roll_sh = ((mu / sd) * np.sqrt(252.0)).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-2.0, 2.5)
+            # Soft positive multiplier in [0.4, 1.6] shifted smoothly by sigmoid.
+            tilt = 0.4 + 1.2 / (1.0 + np.exp(-1.1 * roll_sh))
+            tilts[name] = tilt.ewm(span=10, adjust=False).mean().clip(0.4, 1.6)
+        return tilts
 
     def _regime_feature_matrix(self, close):
         feats = pd.DataFrame(index=close.index)
@@ -106,6 +142,7 @@ class AdaptiveRegimeEnsemble(Strategy):
         feats["vol_20"] = realised_vol_close(close, 20)
         feats["mom_20"] = momentum(close, 20)
         feats["mom_60"] = momentum(close, 60)
+        feats["er_20"] = efficiency_ratio(close, 20)
         feats["panic"] = panic_gate(close)
         return feats.fillna(0.0)
 
@@ -133,16 +170,17 @@ class AdaptiveRegimeEnsemble(Strategy):
         last_fit = -self.online_refit_every
 
         for i in range(self.online_min_train, n):
+            train_end = max(0, i - 1)
             if i - last_fit >= self.online_refit_every or model is None:
-                mask = active[:i]
+                mask = active[:train_end]
                 if mask.sum() < 40:
                     continue
-                y_train = labels[:i][mask]
+                y_train = labels[:train_end][mask]
                 if len(np.unique(y_train)) < 2:
                     continue
-                model = LogisticRegression(max_iter=250, C=0.8, solver="lbfgs", multi_class="auto")
+                model = LogisticRegression(max_iter=250, C=0.8, solver="lbfgs")
                 try:
-                    model.fit(X[:i][mask], y_train)
+                    model.fit(X[:train_end][mask], y_train)
                     last_fit = i
                 except Exception:
                     continue
@@ -174,20 +212,16 @@ class AdaptiveRegimeEnsemble(Strategy):
         weights = weights.div(row_sum.where(row_sum > 0, np.nan), axis=0).fillna(0.0)
         return {name: weights[name] for name in affinities}
 
-    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
-        close = data["close"]
-        trend = trend_regime(close, slow=100, fast=20)
+    def _compute_sleeve_data(self, data: pd.DataFrame):
+        close = data["close"].astype(float)
+        trend = trend_regime(close, slow=72, fast=16)
         vol = volatility_regime(close)
         risk = risk_on_off(close)
-        regime_exposure = combine_regimes(trend, vol, risk)
-
-        sig_trend = self.trend.generate_signals(data)
-        sig_mom = self.mom.generate_signals(data)
-        sig_breakout = self.breakout.generate_signals(data)
-        sig_residual = self.residual.generate_signals(data)
         sleeve_signals = {
-            "trend": sig_trend, "mom": sig_mom,
-            "breakout": sig_breakout, "residual": sig_residual,
+            "trend": self.trend.generate_signals(data),
+            "mom": self.mom.generate_signals(data),
+            "breakout": self.breakout.generate_signals(data),
+            "residual": self.residual.generate_signals(data),
         }
 
         if self.use_online_affinities:
@@ -195,43 +229,58 @@ class AdaptiveRegimeEnsemble(Strategy):
         else:
             affinities = self._sleeve_affinities(close, trend, vol, risk)
 
-        weights = self._normalize_weights(affinities)
-        combined = (
-            weights["trend"] * sig_trend
-            + weights["mom"] * sig_mom
-            + weights["breakout"] * sig_breakout
-            + weights["residual"] * sig_residual
-        )
+        if self.use_adaptive_weights:
+            tilts = self._causal_performance_tilts(close, sleeve_signals)
+            affinities = {k: affinities[k] * tilts[k] for k in affinities}
 
-        gate = regime_exposure.clip(lower=0.0)
+        weights = self._normalize_weights(affinities)
+        # Smooth sleeve weights gently to prevent daily allocation churn.
+        weights = {k: w.ewm(span=5, adjust=False).mean() for k, w in weights.items()}
+        w_sum = sum(weights.values()).replace(0, np.nan)
+        weights = {k: (w / w_sum).fillna(0.0) for k, w in weights.items()}
+        return trend, vol, risk, sleeve_signals, weights
+
+    def generate_signals(self, data: pd.DataFrame) -> pd.Series:
+        close = data["close"].astype(float)
+        _, _, _, sleeve_signals, weights = self._compute_sleeve_data(data)
+
+        # Convert sleeves to unit-conviction directional views before portfolio-level vol targeting.
+        sleeve_tvols = {
+            "trend": max(getattr(self.trend, "target_vol", 0.12), 0.04),
+            "mom": max(getattr(self.mom, "target_vol", 0.12), 0.04),
+            "breakout": max(getattr(self.breakout, "target_vol", 0.12), 0.04),
+            "residual": max(getattr(self.residual, "target_vol", 0.10), 0.04),
+        }
+        scale_unit = 0.12
+        combined_unit = sum(
+            weights[name] * (sleeve_signals[name] * (scale_unit / sleeve_tvols[name]))
+            for name in ("trend", "mom", "breakout", "residual")
+        )
+        # Convert combined leveraged view back to directional conviction [-1, 1] using realized vol.
+        r_vol = (close.pct_change().ewm(span=20, adjust=False, min_periods=10).std() * np.sqrt(252.0)).clip(lower=0.04)
+        combined_dir = (combined_unit * (r_vol / scale_unit)).clip(-1.25, 1.25)
+
+        er = efficiency_ratio(close, window=20)
+        gate = (0.55 + 0.45 * er).clip(0.0, 1.0) * panic_gate(close)
         gate = gate.where(gate >= self.cash_gate, 0.0)
-        gate = gate * panic_gate(close)
-        combined = combined * gate
+        gated_dir = combined_dir * gate
 
         final = vol_target_weights(
-            combined, close,
-            target_vol=self.target_vol, vol_window=20, max_leverage=self.max_leverage,
+            gated_dir,
+            close,
+            target_vol=self.target_vol,
+            vol_window=20,
+            max_leverage=self.max_leverage,
+            use_ewma=True,
         )
-        return apply_exposure_cap(final, max_gross=self.max_leverage)
+        capped = apply_exposure_cap(final, max_gross=self.max_leverage)
+        return apply_rebalance_deadband(
+            smooth_signal(capped, self.smooth_span),
+            min_change=self.rebalance_deadband,
+        )
 
     def diagnose(self, data: pd.DataFrame) -> pd.DataFrame:
-        close = data["close"]
-        trend = trend_regime(close)
-        vol = volatility_regime(close)
-        risk = risk_on_off(close)
-        sig_trend = self.trend.generate_signals(data)
-        sig_mom = self.mom.generate_signals(data)
-        sig_breakout = self.breakout.generate_signals(data)
-        sig_residual = self.residual.generate_signals(data)
-        sleeve_signals = {
-            "trend": sig_trend, "mom": sig_mom,
-            "breakout": sig_breakout, "residual": sig_residual,
-        }
-        if self.use_online_affinities:
-            affinities = self._online_affinities(data, sleeve_signals)
-        else:
-            affinities = self._sleeve_affinities(close, trend, vol, risk)
-        weights = self._normalize_weights(affinities)
+        trend, vol, risk, _, weights = self._compute_sleeve_data(data)
         return pd.DataFrame(
             {
                 "trend_regime": trend, "vol_regime": vol, "risk_regime": risk,

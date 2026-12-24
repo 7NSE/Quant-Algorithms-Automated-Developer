@@ -43,8 +43,9 @@ def cross_sectional_ranks(
     method: str = "average",
 ) -> pd.DataFrame:
     ranks = scores.rank(axis=1, method=method, ascending=True)
-    n = scores.notna().sum(axis=1).replace(0, np.nan)
-    return ranks.sub(1.0).div(n - 1.0)
+    n = scores.notna().sum(axis=1)
+    denom = (n - 1.0).where(n > 1, np.nan)
+    return ranks.sub(1.0).div(denom, axis=0)
 
 
 def long_short_from_ranks(

@@ -58,9 +58,9 @@ def realised_vol_parkinson(
     window: int = 20,
     periods: int = 252,
 ) -> pd.Series:
-    hl = np.log(high / low)
+    hl = np.log((high / low.replace(0, np.nan)).clip(lower=1e-12))
     var = (hl ** 2).rolling(window).mean() / (4.0 * np.log(2.0))
-    return np.sqrt(var * periods)
+    return np.sqrt(var.clip(lower=0.0) * periods)
 
 
 def realised_vol_garman_klass(
@@ -71,10 +71,27 @@ def realised_vol_garman_klass(
     window: int = 20,
     periods: int = 252,
 ) -> pd.Series:
-    log_hl = np.log(high / low) ** 2
-    log_co = np.log(close / open_) ** 2
+    log_hl = np.log((high / low.replace(0, np.nan)).clip(lower=1e-12)) ** 2
+    log_co = np.log((close / open_.replace(0, np.nan)).clip(lower=1e-12)) ** 2
     var = 0.5 * log_hl - (2.0 * np.log(2.0) - 1.0) * log_co
-    return np.sqrt(var.rolling(window).mean() * periods)
+    return np.sqrt(var.rolling(window).mean().clip(lower=0.0) * periods)
+
+
+def ewma_vol(
+    close: pd.Series,
+    span: int = 20,
+    periods: int = 252,
+) -> pd.Series:
+    """Exponentially weighted annualized volatility for faster stress adaptation."""
+    r = close.pct_change().replace([np.inf, -np.inf], np.nan)
+    return r.ewm(span=span, adjust=False, min_periods=max(2, span // 2)).std() * np.sqrt(periods)
+
+
+def efficiency_ratio(close: pd.Series, window: int = 20) -> pd.Series:
+    """Kaufman efficiency ratio in [0, 1]: 1 = pure trend, 0 = pure chop."""
+    direction = close.diff(window).abs()
+    volatility = close.diff().abs().rolling(window).sum().replace(0, np.nan)
+    return (direction / volatility).clip(0.0, 1.0).fillna(0.0)
 
 
 def vol_of_vol(
@@ -84,7 +101,7 @@ def vol_of_vol(
     periods: int = 252,
 ) -> pd.Series:
     vol = realised_vol_close(close, window=vol_window, periods=periods)
-    return vol.pct_change().rolling(vov_window).std() * np.sqrt(periods)
+    return vol.pct_change().replace([np.inf, -np.inf], np.nan).rolling(vov_window).std() * np.sqrt(periods)
 
 
 def vol_term_ratio(
@@ -95,11 +112,11 @@ def vol_term_ratio(
 ) -> pd.Series:
     vs = realised_vol_close(close, window=short, periods=periods)
     vl = realised_vol_close(close, window=long, periods=periods)
-    return (vs / vl.replace(0, np.nan)).fillna(1.0)
+    return (vs / vl.replace(0, np.nan)).replace([np.inf, -np.inf], np.nan).fillna(1.0)
 
 
 def momentum(close: pd.Series, horizon: int) -> pd.Series:
-    return close.pct_change(horizon)
+    return close.pct_change(horizon).replace([np.inf, -np.inf], np.nan)
 
 
 def residual_momentum(
@@ -110,10 +127,11 @@ def residual_momentum(
 ) -> pd.Series:
     if benchmark is not None:
         resid = residual_returns(close, benchmark, window=beta_window)
-        return resid.rolling(horizon).sum()
+        return resid.rolling(horizon).sum().replace([np.inf, -np.inf], np.nan).fillna(0.0)
     trend = close.rolling(max(horizon * 2, 100)).mean()
     residual = close - trend
-    return residual.pct_change(horizon)
+    denom = trend.abs().replace(0, np.nan)
+    return (residual.diff(horizon) / denom).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
 
 def acceleration(
@@ -124,10 +142,12 @@ def acceleration(
     return momentum(close, short) - momentum(close, long)
 
 
-def rolling_zscore(series: pd.Series, window: int = 60) -> pd.Series:
-    mu = series.rolling(window).mean()
-    sd = series.rolling(window).std().replace(0, np.nan)
-    return ((series - mu) / sd).fillna(0.0)
+def rolling_zscore(series: pd.Series, window: int = 60, clip: float = 5.0) -> pd.Series:
+    clean = series.replace([np.inf, -np.inf], np.nan)
+    mu = clean.rolling(window).mean()
+    sd = clean.rolling(window).std().replace(0, np.nan)
+    z = ((clean - mu) / sd).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+    return z.clip(-clip, clip) if clip is not None else z
 
 
 def multi_horizon_momentum_z(

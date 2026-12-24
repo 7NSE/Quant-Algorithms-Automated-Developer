@@ -56,7 +56,7 @@ class AlgoLevelScorer:
     }
 
     LEVEL_LABELS = [
-        (90, "Elite / Institutional-grade"),
+        (89, "Elite / Institutional-grade"),
         (75, "Advanced"),
         (60, "Intermediate"),
         (40, "Basic / Retail"),

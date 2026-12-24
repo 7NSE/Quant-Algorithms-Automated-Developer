@@ -19,6 +19,7 @@ from .cross_section import (
     cross_sectional_ranks,
 )
 from .portfolio import EnsembleWithCrossSection
+from .meta_label import MetaLabelStrategy
 
 __all__ = [
     "Strategy",
@@ -36,4 +37,5 @@ __all__ = [
     "align_panels",
     "cross_sectional_ranks",
     "EnsembleWithCrossSection",
+    "MetaLabelStrategy",
 ]

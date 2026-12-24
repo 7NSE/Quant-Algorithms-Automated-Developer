@@ -10,16 +10,18 @@ It can also take any existing strategy / bot and assign it a **0–100 Algo Leve
 
 | Module | Status | Notes |
 |--------|--------|-------|
-| Metrics engine | ✅ | Sharpe, Sortino, CAGR, MaxDD, Calmar, Profit Factor, Ulcer Index, Win Rate |
+| Metrics engine | ✅ | Sharpe, Sortino, CAGR, MaxDD, Calmar, Profit Factor, Ulcer Index, Win Rate, Expectancy |
 | Vectorized backtester | ✅ | Next-bar execution, fees + slippage, trade log |
 | Algo Level Scorer | ✅ | 0–100 across Performance / Robustness / Risk / Sophistication / Implementation |
 | Strategy base + examples | ✅ | SMA, RSI, Bollinger, Volatility Breakout |
-| Advanced strategies | ✅ | Regime filters, vol targeting, multi-factor momentum, residual MR, filtered breakout (vectorized) |
-| **Adaptive Regime Ensemble** | ✅ | Soft-weights the four advanced sleeves by trend / vol / risk regime + cash gate |
+| Advanced strategies | ✅ | Regime filters, vol targeting, multi-factor momentum, residual MR, filtered breakout |
+| **High-conviction edges** | ✅ | Kalman adaptive trend, Vol Risk Premium, Meta-labelled trend, Order-flow imbalance, Funding carry, Residual+Mom hybrid, Crash protection |
+| **Adaptive Regime Ensemble v2** | ✅ | Soft-weights all sleeves by regime + dedicated crash overlay + asymmetric vol targeting |
 | Walk-forward analysis | ✅ | Rolling IS/OOS folds, OOS/IS ratio |
 | **Monte-Carlo robustness** | ✅ | Block-bootstrap paths → 5th-pct Sharpe / MaxDD / Calmar |
 | **Evolutionary optimizer** | ✅ | Real GA with WF + MC fitness (`python -m qaad.evolve`) |
-| Comparison scripts | ✅ | Basic, advanced, ensemble, full robust ranking |
+| Position sizing upgrades | ✅ | Asymmetric vol target, fractional Kelly, drawdown scaler |
+| Comparison scripts | ✅ | Basic, advanced, ensemble, robust, **crazy edges** |
 | Regime-switching data | ✅ | Bull / bear / chop Markov + GARCH + jumps |
 | Natural-language → strategy | 🚧 | Scaffold in place |
 | Multi-agent evolutionary loop | 🚧 | Parameter GA done; full hypothesis agents next |
@@ -44,7 +46,7 @@ It can also take any existing strategy / bot and assign it a **0–100 Algo Leve
 ### Quick start
 
 ```bash
-git clone https://github.com/7NSE/Quant-Algorithms-Automated-Developer.git
+git clone https://github.com/NihalShore/Quant-Algorithms-Automated-Developer.git
 cd Quant-Algorithms-Automated-Developer
 
 python -m venv .venv
@@ -57,49 +59,33 @@ python examples/run_comparison.py
 # Advanced ranking with walk-forward
 python examples/run_advanced_comparison.py
 
-# Adaptive Regime Ensemble vs its component sleeves
+# Full adaptive ensemble
 python examples/run_adaptive_ensemble.py
 
-# Full robust ranking (Walk-Forward + Monte-Carlo)
+# New high-conviction edges
+python examples/run_crazy_edges.py
+
+# Robust ranking (WF + Monte-Carlo)
 python examples/run_robust_comparison.py
-
-# Evolve strategy parameters (GA + WF + MC fitness)
-python -m qaad.evolve --strategy ensemble --generations 8 --population 12
-python -m qaad.evolve --strategy trend --generations 10 --population 16
-
-# Scoring demo only
-python -m qaad.score --example
 ```
 
 ---
 
-### Project layout
+### New high-conviction strategies (“crazy edges”)
 
-```
-qaad/
-├── core/
-│   ├── metrics.py          # performance & risk metrics
-│   ├── backtester.py       # vectorized engine
-│   ├── scoring.py          # Algo Level 0–100
-│   ├── walkforward.py      # rolling IS/OOS
-│   ├── montecarlo.py       # block-bootstrap stress test
-│   ├── regime.py           # trend / vol / risk-on-off
-│   └── position_sizing.py  # vol targeting, risk parity, Kelly
-├── strategies/
-│   ├── base.py
-│   ├── examples.py         # SMA, RSI, Bollinger, vol breakout
-│   ├── advanced.py         # Trend+Vol, MultiFactor, Breakout, Residual MR
-│   └── adaptive_ensemble.py
-├── utils/
-│   └── data.py             # synthetic (GBM, regime-switch, GARCH) + yfinance
-├── score.py
-└── evolve.py               # genetic parameter optimizer
-examples/
-├── run_comparison.py
-├── run_advanced_comparison.py
-├── run_adaptive_ensemble.py
-└── run_robust_comparison.py
-```
+These are the ones that professional desks actually research or trade:
+
+| Strategy | Idea | Why it can be profitable |
+|----------|------|---------------------------|
+| **AdaptiveKalmanTrend** | State-space trend filter whose process noise adapts with realised vol | Beats fixed MAs; more reactive in high-vol, smoother in quiet markets |
+| **VolatilityRiskPremium** | Sell vol when short-term RV is cheap vs long-term memory; buy protection on spikes | Classic VRP / “sell the surface” edge that funds many CTA books |
+| **MetaLabelledTrend** | Dual-MA trend filtered by rolling hit-rate of similar past setups | Only takes the trend trade when historical confidence is high |
+| **OrderFlowImbalance** | CLV + volume surprise + range expansion composite | Microstructure proxy without Level-2 data; strong on liquid futures/crypto |
+| **FundingCarry** | Fade crowded longs (fast mom + volume + elevated RV) | Collects the “funding” premium that crowded positioning pays |
+| **ResidualMomentumHybrid** | Mean-reversion on residual after slow trend, only in direction of medium-term mom, with ATR stops | Stat-arb workhorse: residual MR + momentum filter |
+| **CrashProtectionOverlay** | Activates long-vol / short-equity when multiple stress signals fire | Small satellite that reduces left-tail damage of the main book |
+
+All of them feed into the **Adaptive Regime Ensemble v2**, which soft-weights every sleeve according to trend / vol / risk regime and keeps a dedicated crash sleeve.
 
 ---
 
@@ -107,22 +93,33 @@ examples/
 
 ```python
 from qaad.utils.data import make_regime_switching_ohlcv, try_yfinance
-from qaad.strategies import AdaptiveRegimeEnsemble, TrendFollowingVolTarget
+from qaad.strategies import (
+    AdaptiveRegimeEnsemble,
+    AdaptiveKalmanTrend,
+    MetaLabelledTrend,
+    FundingCarry,
+    VolatilityRiskPremium,
+)
 from qaad.core.montecarlo import monte_carlo
 from qaad.core.walkforward import walk_forward
 
 # Realistic synthetic data (bull/bear/chop regimes)
-data = make_regime_switching_ohlcv(n=2000, seed=42)
+data = make_regime_switching_ohlcv(n=2500, seed=42)
 
 # Or real data
 # data = try_yfinance("SPY", period="5y")
 
-ens = AdaptiveRegimeEnsemble(target_vol=0.11, max_leverage=1.8)
-bt = ens.run(data, fee_bps=4, slippage_bps=2.5)
+# Single high-conviction edge
+kalman = AdaptiveKalmanTrend(target_vol=0.12)
+bt = kalman.run(data, fee_bps=3, slippage_bps=2)
 print(bt.summary())
+print(f"Level score: {kalman.score(data).total:.1f}")
 
-score = ens.score(data)
-print(f"Level score: {score.total:.1f} → {score.level}")
+# Full ensemble (all sleeves + crash overlay)
+ens = AdaptiveRegimeEnsemble(target_vol=0.11, max_leverage=1.8, use_crazy=True)
+bt = ens.run(data, fee_bps=3, slippage_bps=2)
+print(bt.summary())
+print(f"Level score: {ens.score(data).total:.1f}")
 
 # Walk-forward
 wf = walk_forward(data, ens.generate_signals, train_bars=504, test_bars=126)
@@ -155,6 +152,38 @@ Best parameter sets are printed and can be dropped straight into the correspondi
 
 ---
 
+### Project layout
+
+```
+qaad/
+├── core/
+│   ├── metrics.py          # Sharpe, Sortino, CAGR, Ulcer, Expectancy …
+│   ├── backtester.py       # vectorized next-bar engine + trade log
+│   ├── scoring.py          # 0–100 Algo Level Scorer
+│   ├── walkforward.py
+│   ├── montecarlo.py
+│   ├── regime.py           # trend / vol / risk-on-off
+│   └── position_sizing.py  # vol target, asymmetric, Kelly, DD scaler
+├── strategies/
+│   ├── base.py
+│   ├── examples.py         # SMA, RSI, Bollinger, Breakout
+│   ├── advanced.py         # Trend+Vol, MultiFactor, Breakout, Residual MR
+│   ├── crazy_edge.py       # Kalman, VRP, Meta-label, Flow, Funding, Hybrid, Crash
+│   └── adaptive_ensemble.py
+├── utils/
+│   └── data.py             # synthetic (GBM, regime-switch, GARCH) + yfinance
+├── score.py
+└── evolve.py               # genetic parameter optimizer
+examples/
+├── run_comparison.py
+├── run_advanced_comparison.py
+├── run_adaptive_ensemble.py
+├── run_robust_comparison.py
+└── run_crazy_edges.py      # NEW
+```
+
+---
+
 ### Roadmap
 
 - [x] Metrics + backtester + scoring
@@ -164,9 +193,25 @@ Best parameter sets are printed and can be dropped straight into the correspondi
 - [x] Monte-Carlo robustness
 - [x] Adaptive Regime Ensemble
 - [x] Evolutionary parameter optimizer (GA)
+- [x] High-conviction edges (Kalman, VRP, meta-label, flow, funding, hybrid)
+- [x] Asymmetric vol targeting + drawdown scaler + fractional Kelly
 - [ ] Natural-language → strategy code agent
 - [ ] Multi-agent evolutionary loop (hypothesis → code → test → mutate)
 - [ ] Live / paper-trading adapter
+- [ ] Multi-asset risk-parity portfolio layer
+
+---
+
+### Fixes in this fork
+
+- Robust CAGR that never crashes on zero/negative equity
+- Trades count always present in metrics
+- Expectancy metric added
+- Asymmetric volatility targeting (higher risk budget in calm regimes)
+- Drawdown-aware position scaler
+- Fractional Kelly sizing helper
+- Ensemble now includes the new edges + dedicated crash overlay
+- Cleaner package exports
 
 ---
 
@@ -174,7 +219,8 @@ Best parameter sets are printed and can be dropped straight into the correspondi
 
 Research / educational only.  
 Past performance does not guarantee future results.  
-Validate thoroughly before risking real capital.
+Validate thoroughly (walk-forward + Monte-Carlo + real data) before risking real capital.
 
-**Author:** [7NSE](https://github.com/7NSE)  
+**Original author:** [7NSE](https://github.com/7NSE)  
+**This fork enhancements:** NihalShore + Grok  
 **License:** MIT

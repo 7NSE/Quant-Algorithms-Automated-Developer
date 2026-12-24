@@ -2,9 +2,13 @@ from .metrics import full_metrics, sharpe_ratio, sortino_ratio, max_drawdown, ca
 from .backtester import run_backtest, BacktestResult
 from .scoring import AlgoLevelScorer, ScoreBreakdown, compare_algos
 from .walkforward import walk_forward, WalkForwardResult
-from .regime import trend_regime, volatility_regime, risk_on_off, combine_regimes
+from .regime import (
+    trend_regime, volatility_regime, risk_on_off, combine_regimes,
+    trend_strength, volatility_score, risk_score, panic_gate, soft_exposure,
+)
 from .position_sizing import vol_target_weights, risk_parity_weights, apply_exposure_cap
 from .montecarlo import monte_carlo, MonteCarloResult
+from . import features
 
 __all__ = [
     "full_metrics",
@@ -23,9 +27,15 @@ __all__ = [
     "volatility_regime",
     "risk_on_off",
     "combine_regimes",
+    "trend_strength",
+    "volatility_score",
+    "risk_score",
+    "panic_gate",
+    "soft_exposure",
     "vol_target_weights",
     "risk_parity_weights",
     "apply_exposure_cap",
     "monte_carlo",
     "MonteCarloResult",
+    "features",
 ]

@@ -45,19 +45,21 @@ class TrendFollowingVolTarget(Strategy):
         close = data["close"]
         fast_ma = close.rolling(self.fast).mean()
         slow_ma = close.rolling(self.slow).mean()
+        slope = slow_ma.pct_change(15)
 
         raw = pd.Series(0.0, index=data.index)
-        raw[fast_ma > slow_ma] = 1.0
-        raw[fast_ma < slow_ma] = -1.0
+        # Long-only trend following — captures equity risk premium + regime drifts
+        long_cond = (fast_ma > slow_ma) & (slope > -0.001)
+        raw[long_cond] = 1.0
         raw[fast_ma.isna() | slow_ma.isna()] = 0.0
 
-        # regime filter — cut exposure in hostile environments
+        # Soft regime scaling
         trend = trend_regime(close, slow=self.slow, fast=self.fast)
         vol_reg = volatility_regime(close)
         risk = risk_on_off(close)
         exposure = combine_regimes(trend, vol_reg, risk)
-
-        filtered = raw * exposure
+        # keep some residual exposure even in neutral so we don't miss slow trends
+        filtered = raw * exposure.clip(lower=0.25)
 
         weights = vol_target_weights(
             filtered,

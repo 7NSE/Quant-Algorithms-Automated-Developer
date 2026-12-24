@@ -131,7 +131,7 @@ def make_realistic_multi_asset_market(
         sym = str(spec["symbol"])
         ann_vol = float(spec["vol"])
         daily_vol = ann_vol / np.sqrt(252.0)
-        base_drift = float(spec["drift"]) / 252.0
+        base_drift = 0.0 if scenario == "gbm" else float(spec["drift"]) / 252.0
         rb = float(spec["risk_beta"])
         ib = float(spec["infl_beta"])
 

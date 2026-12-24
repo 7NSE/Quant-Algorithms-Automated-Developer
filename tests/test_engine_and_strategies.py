@@ -290,3 +290,34 @@ def test_adaptive_ensemble_use_crazy_does_not_double_count_ml():
     assert soph["meta_label"] == 1.0
     assert soph["ml_component"] == 0.0
 
+
+def test_multi_asset_alpha_portfolio_is_strictly_causal_and_finite():
+    from qaad.core.reality_sim import make_realistic_multi_asset_market
+    from qaad.strategies import MultiAssetAlphaPortfolio
+
+    panels = make_realistic_multi_asset_market(n_bars=400, seed=19, include_crypto=False)
+    cutoff = 280
+    w_full = MultiAssetAlphaPortfolio(panels=panels, target_vol=0.12).generate_portfolio_weights(panels).iloc[:cutoff]
+    trunc_panels = {k: v.iloc[:cutoff] for k, v in panels.items()}
+    w_trunc = MultiAssetAlphaPortfolio(panels=trunc_panels, target_vol=0.12).generate_portfolio_weights(trunc_panels)
+
+    assert np.isfinite(w_full.to_numpy()).all()
+    pd.testing.assert_frame_equal(w_full, w_trunc, rtol=1e-9, atol=1e-9)
+
+
+def test_realistic_backtest_scales_costs_and_rejects_zero_delay():
+    from qaad.core.reality_sim import make_realistic_multi_asset_market, run_realistic_backtest
+    from qaad.strategies import MultiAssetAlphaPortfolio
+
+    panels = make_realistic_multi_asset_market(n_bars=300, seed=7, include_crypto=False)
+    w = MultiAssetAlphaPortfolio(panels=panels, target_vol=0.12).generate_portfolio_weights(panels)
+
+    bt1 = run_realistic_backtest(panels, w, delay_bars=1, cost_multiplier=1.0)
+    bt2 = run_realistic_backtest(panels, w, delay_bars=1, cost_multiplier=2.5)
+    assert bt2.total_cost_drag_annual > bt1.total_cost_drag_annual
+    assert np.isfinite(bt1.metrics["sharpe"])
+
+    with pytest.raises(ValueError, match="delay_bars"):
+        run_realistic_backtest(panels, w, delay_bars=0)
+
+

@@ -59,9 +59,9 @@ def _channel_sleeve(
 def _cs_momentum_sleeve(
     closes: pd.DataFrame,
     ann_vol: pd.DataFrame,
-    horizons: Sequence[int] = (42, 126),
+    horizons: Sequence[int] = (63, 126, 252),
 ) -> pd.DataFrame:
-    """Cross-sectional volatility-adjusted residual momentum (row-demeaned)."""
+    """Cross-sectional volatility-adjusted residual momentum (row-demeaned, smoothed)."""
     if closes.shape[1] < 3:
         return pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
     combined = pd.DataFrame(0.0, index=closes.index, columns=closes.columns)
@@ -73,7 +73,7 @@ def _cs_momentum_sleeve(
         sd = score.std(axis=1).replace(0, np.nan)
         z = score.sub(mu, axis=0).div(sd, axis=0).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-2.5, 2.5)
         combined = combined + np.tanh(z * 0.8) / len(horizons)
-    return combined
+    return combined.ewm(span=10, adjust=False).mean()
 
 
 def _calm_carry_sleeve(
@@ -85,10 +85,8 @@ def _calm_carry_sleeve(
     ret = closes.pct_change().replace([np.inf, -np.inf], np.nan)
     vs = ret.rolling(short_vol, min_periods=5).std().replace(0, np.nan)
     vl = ret.rolling(long_vol, min_periods=20).std().replace(0, np.nan)
-    # Positive when short-term vol is below long-term vol (calm regime).
     vol_ratio = (vl / vs).replace([np.inf, -np.inf], np.nan).fillna(1.0)
     calm_score = np.tanh((vol_ratio - 1.0) * 2.0)
-    # Modest positive structural risk-premium sign gated by calm vol + slow trend.
     slow_trend = np.sign(closes.pct_change(126).fillna(0.0))
     return (0.5 * calm_score.clip(-0.5, 1.0) * slow_trend.replace(0.0, 0.5) + 0.5 * slow_trend * 0.4).clip(-1.0, 1.0)
 
@@ -124,18 +122,19 @@ class MultiAssetAlphaPortfolio(Strategy):
         self,
         panels: Optional[Dict[str, pd.DataFrame]] = None,
         target_vol: float = 0.12,
-        max_gross_leverage: float = 2.5,
-        max_asset_weight: float = 0.45,
+        max_gross_leverage: float = 2.2,
+        max_asset_weight: float = 0.40,
         w_tsmom: float = 0.45,
         w_channel: float = 0.25,
-        w_cs_mom: float = 0.20,
-        w_carry: float = 0.10,
+        w_cs_mom: float = 0.15,
+        w_carry: float = 0.15,
         vol_span: int = 30,
         cov_window: int = 90,
-        shrinkage: float = 0.35,
-        smooth_span: int = 5,
-        rebalance_deadband: float = 0.03,
+        shrinkage: float = 0.40,
+        smooth_span: int = 6,
+        rebalance_deadband: float = 0.035,
         use_macro_panic: bool = True,
+        use_adaptive_sleeves: bool = True,
         dd_throttle: bool = True,
         dd_soft: float = 0.08,
         dd_hard: float = 0.20,
@@ -158,6 +157,7 @@ class MultiAssetAlphaPortfolio(Strategy):
         self.smooth_span = int(smooth_span)
         self.rebalance_deadband = float(rebalance_deadband)
         self.use_macro_panic = bool(use_macro_panic)
+        self.use_adaptive_sleeves = bool(use_adaptive_sleeves)
         self.dd_throttle = bool(dd_throttle)
         self.dd_soft = float(dd_soft)
         self.dd_hard = float(dd_hard)
@@ -170,14 +170,13 @@ class MultiAssetAlphaPortfolio(Strategy):
         return self.generate_portfolio_weights(panels)["ASSET"]
 
     def _macro_panic_series(self, closes: pd.DataFrame, asset_rets: pd.DataFrame) -> pd.Series:
-        """Cross-asset volatility-of-volatility panic dampener in [0.45, 1.0]."""
+        """Cross-asset volatility-of-volatility panic dampener in [0.50, 1.0]."""
         eq_ret = asset_rets.mean(axis=1)
         rv = eq_ret.rolling(20, min_periods=10).std() * np.sqrt(252.0)
         med_rv = rv.rolling(120, min_periods=30).median().replace(0, np.nan)
         ratio = (rv / med_rv).replace([np.inf, -np.inf], np.nan).fillna(1.0)
-        # Only dampen smoothly during extreme vol spikes (> 1.5x median vol).
-        damp = 1.0 - 0.55 * np.clip((ratio - 1.5) / 1.5, 0.0, 1.0)
-        return damp.clip(0.45, 1.0)
+        damp = 1.0 - 0.50 * np.clip((ratio - 1.5) / 1.5, 0.0, 1.0)
+        return damp.clip(0.50, 1.0)
 
     def generate_portfolio_weights(
         self,
@@ -193,38 +192,57 @@ class MultiAssetAlphaPortfolio(Strategy):
         ann_vol = (rets.ewm(span=self.vol_span, adjust=False, min_periods=max(5, self.vol_span // 2)).std() * np.sqrt(252.0)).clip(lower=self.vol_floor)
 
         # 1. Orthogonal alpha sleeves in [-1, 1]
-        s_tsmom = _tsmom_sleeve(closes, ann_vol)
-        s_chan = _channel_sleeve(closes)
-        s_cs = _cs_momentum_sleeve(closes, ann_vol)
-        s_carry = _calm_carry_sleeve(closes)
+        sleeves = {
+            "tsmom": _tsmom_sleeve(closes, ann_vol),
+            "channel": _channel_sleeve(closes),
+            "cs_mom": _cs_momentum_sleeve(closes, ann_vol),
+            "carry": _calm_carry_sleeve(closes),
+        }
+        base_w = {
+            "tsmom": max(0.0, self.w_tsmom),
+            "channel": max(0.0, self.w_channel),
+            "cs_mom": max(0.0, self.w_cs_mom),
+            "carry": max(0.0, self.w_carry),
+        }
+        inv_vol = 1.0 / ann_vol
 
-        total_w = max(abs(self.w_tsmom) + abs(self.w_channel) + abs(self.w_cs_mom) + abs(self.w_carry), 1e-6)
-        raw_alpha = (
-            self.w_tsmom * s_tsmom
-            + self.w_channel * s_chan
-            + self.w_cs_mom * s_cs
-            + self.w_carry * s_carry
-        ) / total_w
+        # Strictly causal trailing Sharpe tilt across sleeves.
+        sleeve_w_df = pd.DataFrame(
+            {k: pd.Series(v, index=closes.index, dtype=float) for k, v in base_w.items()}
+        )
+        if self.use_adaptive_sleeves:
+            tilts = {}
+            for k, sig_df in sleeves.items():
+                pos_lag = (sig_df * inv_vol).shift(1).fillna(0.0)
+                s_ret = (pos_lag * rets).mean(axis=1)
+                mu = s_ret.rolling(180, min_periods=60).mean()
+                sd = s_ret.rolling(180, min_periods=60).std().replace(0, np.nan)
+                sh = ((mu / sd) * np.sqrt(252.0)).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-1.5, 2.5)
+                tilts[k] = (0.55 + 0.90 / (1.0 + np.exp(-1.2 * sh))).ewm(span=15, adjust=False).mean()
+            for k, t_ser in tilts.items():
+                sleeve_w_df[k] = sleeve_w_df[k] * t_ser
 
-        # Light chop modulation per asset via Kaufman Efficiency Ratio
+        sw_sum = sleeve_w_df.sum(axis=1).replace(0, np.nan)
+        sleeve_w_df = sleeve_w_df.div(sw_sum, axis=0).fillna(0.0)
+
+        raw_alpha = sum(sleeves[k].mul(sleeve_w_df[k], axis=0) for k in sleeves)
+
+        # Chop modulation per asset via Kaufman Efficiency Ratio
         er = pd.DataFrame(
             {col: efficiency_ratio(closes[col], window=30) for col in closes.columns},
             index=closes.index,
         )
         raw_alpha = raw_alpha * (0.65 + 0.35 * er)
 
-        # Warmup mask: wait until basic vol & short momentum exist
         warmup = min(max(30, self.vol_span), max(0, len(closes) - 1))
         raw_alpha.iloc[:warmup] = 0.0
 
-        # 2. Inverse-volatility risk budgeting across assets
-        inv_vol = 1.0 / ann_vol
+        # 2. Inverse-volatility risk budgeting with conviction scaling so weak/conflicted
+        #    signals never get levered up into full risk budget during chop.
         raw_w = raw_alpha * inv_vol
-        # Normalize row so gross sum of risk-budgeted units is comparable across days
         gross_units = raw_w.abs().sum(axis=1).replace(0, np.nan)
         unit_w = raw_w.div(gross_units, axis=0).fillna(0.0)
-        # Keep conviction scaling: strong broad agreement uses more of the risk budget
-        avg_conv = raw_alpha.abs().mean(axis=1).clip(0.25, 1.0)
+        avg_conv = raw_alpha.abs().mean(axis=1).clip(0.20, 1.0)
         unit_w = unit_w.mul(avg_conv, axis=0)
 
         # 3. Shrinkage-covariance ex-ante portfolio volatility targeting (strictly causal)
@@ -234,7 +252,6 @@ class MultiAssetAlphaPortfolio(Strategy):
         target_arr = np.zeros_like(uw_arr)
         lam = self.shrinkage
         cov_w = max(20, self.cov_window)
-        eye = np.eye(n_assets, dtype=float)
         recompute_every = 5
         last_cov = None
 
@@ -257,9 +274,7 @@ class MultiAssetAlphaPortfolio(Strategy):
             if port_var > 1e-10 and np.isfinite(port_var):
                 port_vol = max(np.sqrt(port_var), self.vol_floor)
                 scale = self.target_vol / port_vol
-                scaled = w_t * scale
-                # Clip per-asset weight then enforce gross leverage cap
-                scaled = np.clip(scaled, -self.max_asset_weight, self.max_asset_weight)
+                scaled = np.clip(w_t * scale, -self.max_asset_weight, self.max_asset_weight)
                 gross = float(np.sum(np.abs(scaled)))
                 if gross > self.max_gross_leverage and gross > 0.0:
                     scaled *= self.max_gross_leverage / gross
@@ -267,19 +282,16 @@ class MultiAssetAlphaPortfolio(Strategy):
 
         weights = pd.DataFrame(target_arr, index=closes.index, columns=closes.columns)
 
-        # 4. Macro panic dampener
+        # 4. Macro panic dampener + post-covariance smoothing + deadband
         if self.use_macro_panic:
             panic = self._macro_panic_series(closes, rets)
             weights = weights.mul(panic, axis=0)
-
-        # 5. Turnover-optimal smoothing & deadband
         if self.smooth_span > 1:
             weights = weights.ewm(span=self.smooth_span, adjust=False).mean()
         weights = _apply_matrix_deadband(weights, min_change=self.rebalance_deadband)
 
-        # 6. Strictly causal lagged drawdown risk throttle (uses realized PnL through t-1)
+        # 5. Strictly causal lagged drawdown risk throttle (uses realized PnL through t-1)
         if self.dd_throttle and n_obs > 2:
-            # Lagged weights realized on bar t depend only on signals <= t-1.
             approx_ret = (weights.shift(1).fillna(0.0) * rets).sum(axis=1)
             eq = (1.0 + approx_ret.clip(lower=-0.5)).cumprod()
             peak = eq.cummax()
@@ -289,7 +301,6 @@ class MultiAssetAlphaPortfolio(Strategy):
             scale = scale.clip(self.dd_min_scale, 1.0).ewm(span=5, adjust=False).mean()
             weights = weights.mul(scale, axis=0)
 
-        # Final gross exposure cap
         gross = weights.abs().sum(axis=1).replace(0, np.nan)
         cap_scale = (self.max_gross_leverage / gross).clip(upper=1.0).fillna(1.0)
         return weights.mul(cap_scale, axis=0).fillna(0.0)

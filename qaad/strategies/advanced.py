@@ -2,9 +2,9 @@
 More serious strategies.
 
 These combine multiple signals, respect regime, and use volatility targeting.
-Still readable — no black-box ML yet, just better quant engineering.
-
-All state machines are now fully vectorized (no Python bar loops).
+Feature engineering from qaad.core.features is used for residual momentum,
+acceleration, and richer vol estimates.
+All state machines are fully vectorized.
 """
 
 from __future__ import annotations
@@ -13,16 +13,25 @@ import numpy as np
 import pandas as pd
 
 from .base import Strategy
-from qaad.core.regime import trend_regime, volatility_regime, risk_on_off, combine_regimes
+from qaad.core.regime import (
+    trend_regime,
+    volatility_regime,
+    risk_on_off,
+    combine_regimes,
+    soft_exposure,
+    panic_gate,
+)
 from qaad.core.position_sizing import vol_target_weights
+from qaad.core.features import (
+    momentum,
+    residual_momentum,
+    acceleration,
+    rolling_zscore,
+    relative_volume,
+)
 
 
 class TrendFollowingVolTarget(Strategy):
-    """
-    Dual moving-average trend with volatility targeting and regime filter.
-    This is closer to what a CTA sleeve actually looks like than a raw SMA cross.
-    """
-
     name = "trend_vol_target"
 
     def __init__(
@@ -32,6 +41,7 @@ class TrendFollowingVolTarget(Strategy):
         target_vol: float = 0.12,
         vol_window: int = 20,
         max_leverage: float = 2.0,
+        use_soft_regime: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -40,6 +50,7 @@ class TrendFollowingVolTarget(Strategy):
         self.target_vol = target_vol
         self.vol_window = vol_window
         self.max_leverage = max_leverage
+        self.use_soft_regime = use_soft_regime
 
     def generate_signals(self, data: pd.DataFrame) -> pd.Series:
         close = data["close"]
@@ -51,44 +62,49 @@ class TrendFollowingVolTarget(Strategy):
         raw[fast_ma < slow_ma] = -1.0
         raw[fast_ma.isna() | slow_ma.isna()] = 0.0
 
-        # regime filter — cut exposure in hostile environments
-        trend = trend_regime(close, slow=self.slow, fast=self.fast)
-        vol_reg = volatility_regime(close)
-        risk = risk_on_off(close)
-        exposure = combine_regimes(trend, vol_reg, risk)
+        if self.use_soft_regime:
+            exposure = soft_exposure(close, slow=self.slow, fast=self.fast)
+        else:
+            trend = trend_regime(close, slow=self.slow, fast=self.fast)
+            vol_reg = volatility_regime(close)
+            risk = risk_on_off(close)
+            panic = panic_gate(close)
+            exposure = combine_regimes(trend, vol_reg, risk, panic)
 
         filtered = raw * exposure
-
-        weights = vol_target_weights(
-            filtered,
-            close,
+        return vol_target_weights(
+            filtered, close,
             target_vol=self.target_vol,
             vol_window=self.vol_window,
             max_leverage=self.max_leverage,
         )
-        return weights
 
 
 class MultiFactorMomentum(Strategy):
-    """
-    Combines time-series momentum at multiple horizons + mean-reversion overlay.
-    Score = weighted sum of z-scored features → position.
-    """
-
     name = "multi_factor_momentum"
 
     def __init__(
         self,
         horizons: tuple = (20, 60, 120),
-        weights: tuple = (0.5, 0.3, 0.2),
+        weights: tuple = (0.40, 0.25, 0.15),
+        resid_horizon: int = 60,
+        resid_weight: float = 0.12,
+        accel_short: int = 20,
+        accel_long: int = 60,
+        accel_weight: float = 0.08,
         mr_period: int = 5,
-        mr_weight: float = 0.15,
+        mr_weight: float = 0.10,
         target_vol: float = 0.10,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.horizons = horizons
         self.weights = weights
+        self.resid_horizon = resid_horizon
+        self.resid_weight = resid_weight
+        self.accel_short = accel_short
+        self.accel_long = accel_long
+        self.accel_weight = accel_weight
         self.mr_period = mr_period
         self.mr_weight = mr_weight
         self.target_vol = target_vol
@@ -98,34 +114,32 @@ class MultiFactorMomentum(Strategy):
         score = pd.Series(0.0, index=data.index)
 
         for h, w in zip(self.horizons, self.weights):
-            mom = close.pct_change(h)
-            z = (mom - mom.rolling(252).mean()) / mom.rolling(252).std()
-            score = score + w * z.fillna(0.0)
+            mom = momentum(close, h)
+            z = rolling_zscore(mom, window=252)
+            score = score + w * z
 
-        # short-term mean-reversion overlay
-        mr = -close.pct_change(self.mr_period)
-        mr_z = (mr - mr.rolling(60).mean()) / mr.rolling(60).std()
-        score = score + self.mr_weight * mr_z.fillna(0.0)
+        rm = residual_momentum(close, benchmark=None, horizon=self.resid_horizon)
+        score = score + self.resid_weight * rolling_zscore(rm, 120)
+
+        acc = acceleration(close, self.accel_short, self.accel_long)
+        score = score + self.accel_weight * rolling_zscore(acc, 120)
+
+        mr = -momentum(close, self.mr_period)
+        score = score + self.mr_weight * rolling_zscore(mr, 60)
 
         raw = np.tanh(score)
+        panic = panic_gate(close)
+        raw = raw * (0.5 + 0.5 * panic)
 
-        weights = vol_target_weights(
+        return vol_target_weights(
             pd.Series(raw, index=data.index),
             close,
             target_vol=self.target_vol,
             max_leverage=1.5,
         )
-        return weights
 
 
 class BreakoutWithFilter(Strategy):
-    """
-    Donchian-style breakout, only taken when trend regime agrees
-    and volatility is not extreme.
-
-    Fully vectorized state machine (no Python loops).
-    """
-
     name = "breakout_filtered"
 
     def __init__(
@@ -133,17 +147,20 @@ class BreakoutWithFilter(Strategy):
         channel: int = 55,
         exit_channel: int = 20,
         target_vol: float = 0.15,
+        min_rvol: float = 0.8,
         **kwargs,
     ):
         super().__init__(**kwargs)
         self.channel = channel
         self.exit_channel = exit_channel
         self.target_vol = target_vol
+        self.min_rvol = min_rvol
 
     def generate_signals(self, data: pd.DataFrame) -> pd.Series:
         high = data["high"]
         low = data["low"]
         close = data["close"]
+        volume = data.get("volume", pd.Series(1.0, index=data.index))
 
         upper = high.rolling(self.channel).max().shift(1)
         lower = low.rolling(self.channel).min().shift(1)
@@ -153,13 +170,16 @@ class BreakoutWithFilter(Strategy):
         long_entry = close > upper
         short_entry = close < lower
 
+        rvol = relative_volume(volume, 20)
+        long_entry = long_entry & (rvol >= self.min_rvol)
+        short_entry = short_entry & (rvol >= self.min_rvol)
+
         entries = pd.Series(0.0, index=data.index)
         entries[long_entry] = 1.0
         entries[short_entry] = -1.0
 
         exits = (close < exit_lower) | (close > exit_upper)
 
-        # Pure numpy state machine — O(n) but vastly faster than pure-Python
         vals = entries.to_numpy()
         exit_arr = exits.to_numpy()
         out = np.zeros(len(vals))
@@ -172,23 +192,16 @@ class BreakoutWithFilter(Strategy):
             out[i] = current
         pos = pd.Series(out, index=data.index)
 
-        # Regime filter
         trend = trend_regime(close)
         vol_reg = volatility_regime(close)
-        exposure = combine_regimes(trend, vol_reg)
+        panic = panic_gate(close)
+        exposure = combine_regimes(trend, vol_reg, panic=panic)
         filtered = pos * exposure
 
         return vol_target_weights(filtered, close, target_vol=self.target_vol)
 
 
 class ResidualMeanReversion(Strategy):
-    """
-    Mean-reversion on the residual after removing a slow trend.
-    Idea: price = trend + residual. Trade the residual, not the raw price.
-
-    Fully vectorized entry/exit logic.
-    """
-
     name = "residual_mean_reversion"
 
     def __init__(
@@ -209,7 +222,7 @@ class ResidualMeanReversion(Strategy):
         close = data["close"]
         trend = close.rolling(self.trend_window).mean()
         residual = close - trend
-        z = (residual - residual.rolling(60).mean()) / residual.rolling(60).std()
+        z = rolling_zscore(residual, window=60)
 
         long_entry = z < -self.entry_z
         short_entry = z > self.entry_z
@@ -240,10 +253,9 @@ class ResidualMeanReversion(Strategy):
             out[i] = current
 
         signal = pd.Series(out, index=data.index)
-
-        # only trade residual MR in low/normal vol
         vol_reg = volatility_regime(close)
         signal = signal.where(vol_reg <= 0, 0.0)
+        signal = signal * panic_gate(close)
 
         return vol_target_weights(
             signal, close, target_vol=self.target_vol, max_leverage=1.0

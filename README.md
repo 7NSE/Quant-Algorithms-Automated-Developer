@@ -38,7 +38,7 @@ It can also take any existing strategy / bot and assign it a **0–100 Algo Leve
 | Sophistication | 15% | Regime filters, adaptive sizing, multi-timeframe, feature depth |
 | Implementation | 15% | Transaction costs, no look-ahead, clean code, position sizing |
 
-**Labels:** 90+ Elite · 75–89 Advanced · 60–74 Intermediate · 40–59 Basic · <40 Weak / Overfit
+**Labels:** 89+ Elite · 75–88 Advanced · 60–74 Intermediate · 40–59 Basic · <40 Weak / Overfit
 
 ---
 

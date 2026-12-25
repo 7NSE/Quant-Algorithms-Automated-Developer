@@ -188,3 +188,4 @@ print(trader.summary())
 
 **Author:** [7NSE](https://github.com/7NSE)  
 **License:** MIT
+Highly Automated Currently High Risk!

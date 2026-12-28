@@ -5,7 +5,6 @@ Agentic research framework that **builds, backtests, stress-tests, scores, ranks
 It can also evaluate any strategy / bot and assign it a **0–100 Algo Level** score across five weighted dimensions.
 
 ---
-
 ### What’s working
 
 | Module | Status | Notes |

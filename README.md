@@ -1,11 +1,9 @@
 # Quant Algorithms Automated Developer (QAAD)
 
 Agentic research framework that **builds, backtests, stress-tests, scores, ranks, and evolves** quantitative trading strategies.
-
 It can also evaluate any strategy / bot and assign it a **0–100 Algo Level** score across five weighted dimensions.
 
 ---
-
 ### What’s working
 
 | Module | Status | Notes |
